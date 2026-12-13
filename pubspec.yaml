@@ -206,3 +206,7 @@ flutter_native_splash:
     color: "#000000"
     image: "assets/icon/splash_logo.png"
   ios: true
+  
+vita:
+  title_id: ABSR00001
+  name: Absorb
