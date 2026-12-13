@@ -18,8 +18,14 @@ jobs:
           key: flutter-vita-${{ runner.os }}-3.47.7
       - name: Install flutter-vita
         run: brew install --cask flutter-vita/tap/flutter-vita
-      - name: Doctor
-        run: flutter-vita doctor || true
+      - name: Use a smaller C heap (96 MB instead of 160 MB)
+        run: |
+          REF=$(flutter-vita --version 2>&1 | grep -oE '3\.47\.7-vita\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+          REF=${REF:-3.47.7-vita.1.0.7}
+          git clone --depth 1 --branch "$REF" https://github.com/flutter-vita/flutter-vita "$RUNNER_TEMP/fv"
+          sed -i '' 's/160 \* 1024 \* 1024/96 * 1024 * 1024/' "$RUNNER_TEMP/fv/templates/vita-app/heap.c"
+          grep -n "_newlib_heap_size_user" "$RUNNER_TEMP/fv/templates/vita-app/heap.c"
+          echo "FLUTTER_VITA_TEMPLATE=$RUNNER_TEMP/fv/templates/vita-app" >> "$GITHUB_ENV"
       - name: Build release VPK
         run: flutter-vita build . --release
       - uses: actions/upload-artifact@v4
