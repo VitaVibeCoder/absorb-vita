@@ -310,7 +310,6 @@ void main(List<String> args) async {
       keepAwake: true,
       fallbacks: {Fallback.share, Fallback.urlLauncher},
     );
-    AppPlatform.isTv = true; // use Absorb's D-pad (TV) interface
   }
   if (AppPlatform.isAndroid) widgetsBinding.addObserver(_WallpaperWatch());
   // A right click opens the app's own menus, as it does on Windows.
