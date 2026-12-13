@@ -17,7 +17,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'l10n/app_localizations.dart';
-
+import 'package:flutter_vita/flutter_vita.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 
 import 'providers/auth_provider.dart';
