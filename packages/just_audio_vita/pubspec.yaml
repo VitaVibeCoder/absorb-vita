@@ -1,6 +1,6 @@
 name: just_audio_vita
-description: PS Vita implementation of just_audio, built on the console's audio decoders through audioplayers_vita.
-version: 0.1.0
+description: PS Vita implementation of just_audio, with its own C player on the console's audio decoders.
+version: 0.2.0
 publish_to: none
 
 environment:
@@ -11,12 +11,6 @@ dependencies:
   flutter:
     sdk: flutter
   just_audio_platform_interface: ^4.4.0
-  # Brings the C half (the console's MP3 and AAC decoders) into the app.
-  audioplayers_vita:
-    git:
-      url: https://github.com/flutter-vita/flutter-vita.git
-      path: plugins/audioplayers_vita
-      ref: 3.47.7-vita.1.0.7
 
 flutter:
   plugin:

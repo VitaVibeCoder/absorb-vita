@@ -1,8 +1,8 @@
 // just_audio on the PS Vita.
 //
-// The console half is audioplayers_vita's C player (MP3 through sceAudiodec,
-// AAC/M4A/M4B through sceAvPlayer), driven over its `vita/audioplayers`
-// channel. This file is the rest: a playlist (just_audio's concatenated and
+// The console half is vita/just_audio.c, this package's own copy of the C
+// player (MP3 through sceAudiodec, AAC/M4A/M4B through sceAvPlayer), driven
+// over the `vita/just_audio` channel. This file is the rest: a playlist (just_audio's concatenated and
 // clipped sources), and a download-then-play cache for network sources.
 //
 // Limits of this first version, all marked where they apply:
@@ -57,9 +57,9 @@ class JustAudioVita extends JustAudioPlatform {
   }
 }
 
-const _channel = MethodChannel('vita/audioplayers', JSONMethodCodec());
+const _channel = MethodChannel('vita/just_audio', JSONMethodCodec());
 
-// The C player's state numbers (audioplayers.c).
+// The C player's state numbers (just_audio.c).
 const _cCompleted = 4;
 
 class _Track {
