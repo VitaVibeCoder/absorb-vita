@@ -305,11 +305,11 @@ void main(List<String> args) async {
     cache.maximumSizeBytes = 8 << 20; // 8 MB instead of 100 MB
     cache.maximumSize = 40;
     await FlutterVita.configure(
-      AppPlatform.isTv = true; // use Absorb's D-pad (TV) interface
       pad: PadMode.focus,          // D-pad moves focus, X presses
       rearTouch: RearTouch.scroll, // rear panel scrolls
       keepAwake: true,
       fallbacks: {Fallback.share, Fallback.urlLauncher},
+    AppPlatform.isTv = true; // use Absorb's D-pad (TV) interface
     );
   }
   if (AppPlatform.isAndroid) widgetsBinding.addObserver(_WallpaperWatch());
