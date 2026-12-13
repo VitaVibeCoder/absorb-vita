@@ -1,0 +1,28 @@
+name: Build Vita VPK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [vita]
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache flutter-vita downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.flutter-vita
+          key: flutter-vita-${{ runner.os }}-3.47.7
+      - name: Install flutter-vita
+        run: brew install --cask flutter-vita/tap/flutter-vita
+      - name: Doctor
+        run: flutter-vita doctor || true
+      - name: Build release VPK
+        run: flutter-vita build . --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vita-vpk
+          path: build/vita/*.vpk
