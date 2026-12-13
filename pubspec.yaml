@@ -43,6 +43,7 @@ dependencies:
       url: https://github.com/flutter-vita/flutter-vita.git
       path: plugins/url_launcher_vita
       ref: 3.47.7-vita.1.0.7
+  flutter_vita: any
   # Image caching
   cached_network_image: ^3.3.0
   # Covers for the Windows media overlay come out of the image cache.
