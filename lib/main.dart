@@ -300,6 +300,17 @@ void main(List<String> args) async {
   if (runWebViewTitleBarWidget(args)) return;
   if (!AppPlatform.isWeb) HttpOverrides.global = _CertOverrides();
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
+    if (FlutterVita.isPSVita) {
+    final cache = PaintingBinding.instance.imageCache;
+    cache.maximumSizeBytes = 8 << 20; // 8 MB instead of 100 MB
+    cache.maximumSize = 40;
+    await FlutterVita.configure(
+      pad: PadMode.focus,          // D-pad moves focus, X presses
+      rearTouch: RearTouch.scroll, // rear panel scrolls
+      keepAwake: true,
+      fallbacks: {Fallback.share, Fallback.urlLauncher},
+    );
+  }
   if (AppPlatform.isAndroid) widgetsBinding.addObserver(_WallpaperWatch());
   // A right click opens the app's own menus, as it does on Windows.
   if (AppPlatform.isWeb) unawaited(BrowserContextMenu.disableContextMenu());
