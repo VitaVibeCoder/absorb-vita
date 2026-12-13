@@ -22,7 +22,27 @@ dependencies:
   
   # Storage
   shared_preferences: ^2.2.2
-  
+    # Vita implementations of the plugins above
+  shared_preferences_vita:
+    git:
+      url: https://github.com/flutter-vita/flutter-vita.git
+      path: plugins/shared_preferences_vita
+      ref: 3.47.7-vita.1.0.7
+  device_info_plus_vita:
+    git:
+      url: https://github.com/flutter-vita/flutter-vita.git
+      path: plugins/device_info_plus_vita
+      ref: 3.47.7-vita.1.0.7
+  connectivity_plus_vita:
+    git:
+      url: https://github.com/flutter-vita/flutter-vita.git
+      path: plugins/connectivity_plus_vita
+      ref: 3.47.7-vita.1.0.7
+  url_launcher_vita:
+    git:
+      url: https://github.com/flutter-vita/flutter-vita.git
+      path: plugins/url_launcher_vita
+      ref: 3.47.7-vita.1.0.7
   # Image caching
   cached_network_image: ^3.3.0
   # Covers for the Windows media overlay come out of the image cache.
