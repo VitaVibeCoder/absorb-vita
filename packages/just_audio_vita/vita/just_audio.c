@@ -24,7 +24,7 @@
 #include "soft.h"
 #include "sonic/sonic.h"
 
-enum { kPlayers = 2, kOutFrames = 1024 };
+enum { kPlayers = 6, kOutFrames = 1024 };
 enum { kIdle, kPrepared, kPlaying, kPaused, kCompleted };
 enum { kCmdNone, kCmdPlay, kCmdPause, kCmdSeek, kCmdRelease, kCmdQuit };
 
@@ -493,6 +493,17 @@ static int set_source(Player* p, const char* path, int total, int head, char* ou
   return fvita_reply_ok(out, cap, "{\"kind\":\"soft\",\"duration_ms\":%llu}", (unsigned long long)(p->dur * 1000.0));
 }
 
+static int poll_reply(Player* p, char* out, size_t cap) {
+  char durs[24];
+  if (p->soft == NULL || p->dur <= 0) snprintf(durs, sizeof durs, "null");
+  else snprintf(durs, sizeof durs, "%llu", (unsigned long long)(p->dur * 1000.0));
+  return fvita_reply_ok(out, cap,
+                        "{\"state\":%d,\"pos\":%llu,\"dur\":%s,\"prepared\":%u,\"complete\":%u,\"seek\":%u,"
+                        "\"err\":%d,\"err_what\":\"%s\",\"stall\":%d,\"want\":%lld,\"rd\":%lld}",
+                        p->state, (unsigned long long)(p->pos_s * 1000.0), durs, p->ev_prepared, p->ev_complete,
+                        p->ev_seek, p->err, p->err_what, (int)p->stalled, (long long)p->want, (long long)p->rd);
+}
+
 static int handle(const char* method, const char* body, size_t len, char* out, size_t cap) {
   char id[40];
   if (fvita_json_str(body, len, "id", id, sizeof id) <= 0) return fvita_reply_err(out, cap, "args", "no id", 0);
@@ -503,6 +514,13 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
     if (q == NULL) return fvita_reply_err(out, cap, "args", "no such player", 0);
     ranges_add(q, (int64_t)(unsigned)fvita_json_int(body, len, "s", 0), (int64_t)(unsigned)fvita_json_int(body, len, "e", 0));
     return fvita_reply_ok(out, cap, "null");
+  }
+  // Progress is read-only and Dart asks for it while a setSource that is itself
+  // waiting for bytes holds the lock, so it does not take the lock either.
+  if (strcmp(method, "poll") == 0) {
+    Player* q = find(id);
+    if (q == NULL) return fvita_reply_err(out, cap, "state", "no such player; create first", 0);
+    return poll_reply(q, out, cap);
   }
   lock();
   int n;
@@ -588,15 +606,6 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
     n = fvita_reply_ok(out, cap, "null");
   } else if (strcmp(method, "setReleaseMode") == 0 || strcmp(method, "setBalance") == 0) {
     n = fvita_reply_ok(out, cap, "null");
-  } else if (strcmp(method, "poll") == 0) {
-    char durs[24];
-    if (p->soft == NULL || p->dur <= 0) snprintf(durs, sizeof durs, "null");
-    else snprintf(durs, sizeof durs, "%llu", (unsigned long long)(p->dur * 1000.0));
-    n = fvita_reply_ok(out, cap,
-                       "{\"state\":%d,\"pos\":%llu,\"dur\":%s,\"prepared\":%u,\"complete\":%u,\"seek\":%u,"
-                       "\"err\":%d,\"err_what\":\"%s\",\"stall\":%d,\"want\":%lld,\"rd\":%lld}",
-                       p->state, (unsigned long long)(p->pos_s * 1000.0), durs, p->ev_prepared, p->ev_complete,
-                       p->ev_seek, p->err, p->err_what, (int)p->stalled, (long long)p->want, (long long)p->rd);
   } else {
     n = fvita_reply_err(out, cap, "unknown", method, 0);
   }
