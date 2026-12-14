@@ -261,6 +261,32 @@ class _VitaPlayer extends AudioPlayerPlatform {
       throw PlatformException(code: 'abort', message: 'Loading interrupted');
     }
     final Map<Object?, Object?>? reply;
+    // While the C side opens the file it may wait for bytes (a long book's
+    // index is read in pieces); something has to keep feeding it meanwhile.
+    var pumping = false;
+    final pump = stream == null
+        ? null
+        : Timer.periodic(const Duration(milliseconds: 150), (_) async {
+            if (pumping) return;
+            pumping = true;
+            try {
+              final r = await _c('poll');
+              if (r != null) {
+                stream!.update(
+                    rd: (r['rd'] as num?)?.toInt() ?? 0,
+                    stall: ((r['stall'] as num?)?.toInt() ?? 0) != 0,
+                    want: (r['want'] as num?)?.toInt() ?? 0);
+              }
+            } catch (_) {
+            } finally {
+              pumping = false;
+            }
+          });
+    if (stream != null) {
+      stream.attach((s, e) {
+        unawaited(_c('ranges', {'s': s, 'e': e}).then<void>((_) {}, onError: (_) {}));
+      });
+    }
     try {
       reply = await _c('setSource', {
         'url': path,
@@ -269,17 +295,14 @@ class _VitaPlayer extends AudioPlayerPlatform {
         if (stream != null) 'head': stream.contiguous,
       });
     } catch (e) {
+      pump?.cancel();
       await stream?.close();
       await old?.close();
       rethrow;
     }
+    pump?.cancel();
     await old?.close(); // the C player has let go of the old file by now
-    if (stream != null) {
-      _stream = stream;
-      stream.attach((s, e) {
-        unawaited(_c('ranges', {'s': s, 'e': e}).then<void>((_) {}, onError: (_) {}));
-      });
-    }
+    if (stream != null) _stream = stream;
     final fileDur = (reply?['duration_ms'] as num?)?.toInt();
     final startMs = t.clipStart?.inMilliseconds ?? 0;
     final endMs = t.clipEnd?.inMilliseconds ?? fileDur;
@@ -347,6 +370,11 @@ class _VitaPlayer extends AudioPlayerPlatform {
       await s.close();
       if (e is PlatformException) rethrow;
       print('just_audio_vita: not streaming ${u.path}: $e');
+      if (s.total > 150 * 1024 * 1024) {
+        // Downloading a book this size whole would take far longer than the
+        // wait it is meant to save; say what went wrong instead.
+        throw PlatformException(code: 'source', message: 'Streaming failed: $e');
+      }
       return null;
     }
   }
@@ -378,7 +406,9 @@ class _VitaPlayer extends AudioPlayerPlatform {
         } else if (size == 0) {
           size = s.total - off;
         }
-        if (type == 'moov') return off + size;
+        // The index itself is read as it is needed (a long book's is megabytes),
+        // so only its start has to be there; the player asks for the rest.
+        if (type == 'moov') return off + 256 * 1024 < off + size ? off + 256 * 1024 : off + size;
         if (type == 'mdat') return -1;
         if (size < 8) return -1;
         off += size;
@@ -922,7 +952,7 @@ class _Streamer {
         pos += data.length;
         _runPos = pos;
         final now = DateTime.now();
-        if (pos - pend >= 65536 || now.difference(last).inMilliseconds > 400) {
+        if (pos - pend >= 262144 || now.difference(last).inMilliseconds > 700) {
           _out?.call(pend, pos);
           pend = pos;
           last = now;
@@ -1001,7 +1031,8 @@ class _Streamer {
     final gap = _firstGap(_need);
     if (gap >= total) return; // everything from here to the end is in
     if (gap > _need + _ahead) return; // far enough ahead
-    if (_fetching && _runPos == gap) return; // the running request supplies it
+    // The running request supplies it: it is at the gap, or a short way short of it.
+    if (_fetching && gap >= _runPos && gap - _runPos < 3 * 1024 * 1024) return;
     if (DateTime.now().isBefore(_retryAt)) return;
     _startRun(gap);
   }
