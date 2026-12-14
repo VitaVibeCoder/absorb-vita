@@ -1,0 +1,20 @@
+name: just_audio_vita
+description: PS Vita implementation of just_audio, with its own software-decoding C player (MP3, AAC) and Sonic speed.
+version: 0.4.0
+publish_to: none
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+  flutter: ">=3.10.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  just_audio_platform_interface: ^4.4.0
+
+flutter:
+  plugin:
+    implements: just_audio
+    platforms:
+      vita:
+        dartPluginClass: JustAudioVita
