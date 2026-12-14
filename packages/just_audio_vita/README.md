@@ -1,13 +1,16 @@
 # just_audio_vita
 
-PS Vita backend for `just_audio`. The Dart half (`lib/`) is the playlist and
-the download cache; the C half (`vita/just_audio.c`, a fork of
-audioplayers_vita's player) decodes MP3 with sceAudiodec and AAC/M4A/M4B with
-sceAvPlayer.
+PS Vita backend for `just_audio`.
 
-v0.2: the C player is this package's own (channel `vita/just_audio`), with
-higher thread priorities and a port layout chosen from the real frame size,
-and it logs the first audio frame's details as `just_audio_vita: ... first frame`.
+- `lib/`: the playlist (concatenated and clipped sources) and the streaming
+  downloader (ranged GETs into a file on the card).
+- `vita/`: the C player. Software decoding, as ABSvita does it: minimp3 for
+  MP3, Helix AAC and ABSvita's MP4 demuxer for M4A/M4B, Sonic for speed, and a
+  1024-frame BGM sceAudioOut port opened at the track's own rate and channels.
+  It reads only byte ranges Dart has said are in the file and waits for the
+  rest.
 
-Limits: network sources download to the card before playing (next track
-prefetched); speed, pitch, skip-silence and shuffle are accepted but ignored.
+Third-party code in `vita/`: ABSvita's core (MIT, `abs/`), Helix AAC
+(RealNetworks; `helix-aac/readme.txt`), Sonic (Apache 2.0), minimp3 (CC0).
+
+Limits: pitch and skip-silence are accepted but ignored; shuffle is ignored.

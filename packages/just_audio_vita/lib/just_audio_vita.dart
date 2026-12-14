@@ -1,13 +1,18 @@
 // just_audio on the PS Vita.
 //
-// The console half is vita/just_audio.c, this package's own copy of the C
-// player (MP3 through sceAudiodec, AAC/M4A/M4B through sceAvPlayer), driven
-// over the `vita/just_audio` channel. This file is the rest: a playlist (just_audio's concatenated and
+// The console half is vita/just_audio.c: software decoding (minimp3, Helix
+// AAC through ABSvita's MP4 demuxer), Sonic for speed, and a 1024-frame
+// sceAudioOut port at the track's own rate and channel count, driven over the
+// `vita/just_audio` channel. This file is the rest: a playlist (just_audio's concatenated and
 // clipped sources), and a download-then-play cache for network sources.
 //
-// Limits of this first version, all marked where they apply:
-//   * network sources are downloaded to the card before playing, one track
-//     at a time, the next track in the background;
+// Network sources stream: the first request is a ranged GET that fills a
+// file on the card from the front; the C player reads only ranges it has been
+// told are there and waits for the rest, and Dart (re)starts ranged requests
+// where it is waiting. When a server cannot range, or an MP4 keeps its index
+// after its audio, the track is downloaded whole first instead.
+//
+// Limits of this version (pitch and skip-silence are accepted and ignored):
 //   * playback speed, pitch and skip-silence are accepted and ignored;
 //   * shuffle is ignored; loop one and loop all work.
 import 'dart:async';
@@ -94,6 +99,8 @@ class _VitaPlayer extends AudioPlayerPlatform {
   Timer? _timer;
   DateTime _lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
   Completer<void>? _play;
+  _Streamer? _stream;
+  bool _stalled = false;
   bool _polling = false;
   bool _handlingEnd = false;
 
@@ -116,6 +123,8 @@ class _VitaPlayer extends AudioPlayerPlatform {
     try {
       await _c('dispose');
     } catch (_) {}
+    await _stream?.close();
+    _stream = null;
     await _events.close();
   }
 
@@ -128,6 +137,14 @@ class _VitaPlayer extends AudioPlayerPlatform {
     if (_events.isClosed) return;
     _lastEmit = DateTime.now();
     final dur = _durMs;
+    final st = _stream;
+    if (st != null && dur != null && st.total > 0) {
+      final end = st.endFrom(st.lastRd);
+      var b = (dur * end / st.total).round();
+      if (b > dur) b = dur;
+      if (b < _posMs) b = _posMs;
+      _bufferedMs = b;
+    }
     _events.add(PlaybackEventMessage(
       processingState: _state,
       updateTime: _lastEmit,
@@ -198,19 +215,40 @@ class _VitaPlayer extends AudioPlayerPlatform {
     _posMs = 0;
     _durMs = null;
     _bufferedMs = 0;
-    _state =
-        loading ? ProcessingStateMessage.loading : ProcessingStateMessage.buffering;
+    _stalled = false;
+    _state = loading
+        ? ProcessingStateMessage.loading
+        : ProcessingStateMessage.buffering;
     _emit();
+    final old = _stream;
+    _stream = null;
     final t = _tracks[i];
-    final String path;
+    var path = t.uri;
+    var mime = '';
+    _Streamer? stream;
     try {
-      path = await _resolve(t, (frac) {
-        if (gen != _gen) return;
-        _bufferedMs = null;
-        _emit();
-      });
+      if (_isRemote(t.uri)) {
+        final cached = await _cachedFile(Uri.parse(t.uri));
+        if (cached != null) {
+          path = cached;
+        } else {
+          stream = await _tryStream(t, gen);
+          if (stream != null) {
+            path = stream.path;
+            mime = stream.mime;
+          } else {
+            path = await _resolve(t, (frac) {
+              if (gen != _gen) return;
+              _bufferedMs = null;
+              _emit();
+            });
+          }
+        }
+      }
     } catch (e) {
-      if (gen != _gen) {
+      await stream?.close();
+      await old?.close();
+      if (gen != _gen || (e is PlatformException && e.code == 'abort')) {
         throw PlatformException(code: 'abort', message: 'Loading interrupted');
       }
       _state = ProcessingStateMessage.idle;
@@ -218,9 +256,30 @@ class _VitaPlayer extends AudioPlayerPlatform {
       throw PlatformException(code: 'source', message: '$e');
     }
     if (gen != _gen) {
+      await stream?.close();
+      await old?.close();
       throw PlatformException(code: 'abort', message: 'Loading interrupted');
     }
-    final reply = await _c('setSource', {'url': path, 'mime': ''});
+    final Map<Object?, Object?>? reply;
+    try {
+      reply = await _c('setSource', {
+        'url': path,
+        'mime': mime,
+        if (stream != null) 'total': stream.total,
+        if (stream != null) 'head': stream.contiguous,
+      });
+    } catch (e) {
+      await stream?.close();
+      await old?.close();
+      rethrow;
+    }
+    await old?.close(); // the C player has let go of the old file by now
+    if (stream != null) {
+      _stream = stream;
+      stream.attach((s, e) {
+        unawaited(_c('ranges', {'s': s, 'e': e}).then<void>((_) {}, onError: (_) {}));
+      });
+    }
     final fileDur = (reply?['duration_ms'] as num?)?.toInt();
     final startMs = t.clipStart?.inMilliseconds ?? 0;
     final endMs = t.clipEnd?.inMilliseconds ?? fileDur;
@@ -234,15 +293,100 @@ class _VitaPlayer extends AudioPlayerPlatform {
     _bufferedMs = _durMs;
     _state = ProcessingStateMessage.ready;
     _emit();
-    _prefetch(i + 1);
     _timer ??= Timer.periodic(const Duration(milliseconds: 250), (_) => _tick());
   }
 
-  void _prefetch(int i) {
-    if (i >= _tracks.length) return;
-    final t = _tracks[i];
-    if (!_isRemote(t.uri)) return;
-    unawaited(_resolve(t, (_) {}).catchError((_) => ''));
+  // Starts a ranged download and waits until the front of the file, the part
+  // the player has to read before it can start, is on the card. Null when this
+  // source cannot be streamed (the caller downloads it whole instead).
+  Future<_Streamer?> _tryStream(_Track t, int gen) async {
+    final u = Uri.parse(t.uri);
+    final dir = await _cacheDir();
+    final s = _Streamer(u, t.headers, '${dir.path}/${_key(u)}');
+    try {
+      if (!await s.begin()) {
+        await s.close();
+        return null;
+      }
+      await s.waitHave(s.total < 16 ? s.total : 16, null);
+      final b = await s.readHead(16);
+      final mp3 = b.length >= 3 &&
+          ((b[0] == 0x49 && b[1] == 0x44 && b[2] == 0x33) ||
+              (b[0] == 0xff && (b[1] & 0xe0) == 0xe0));
+      final mp4 = b.length >= 8 &&
+          b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70;
+      int headEnd;
+      if (mp3) {
+        headEnd = 256 * 1024;
+        if (b.length >= 10 && b[0] == 0x49) {
+          final id3 = 10 +
+              ((b[6] & 0x7f) << 21 | (b[7] & 0x7f) << 14 | (b[8] & 0x7f) << 7 | (b[9] & 0x7f));
+          if (id3 + 128 * 1024 > headEnd) headEnd = id3 + 128 * 1024;
+        }
+      } else if (mp4) {
+        headEnd = await _mp4HeadEnd(s, gen);
+      } else {
+        headEnd = -1;
+      }
+      if (headEnd < 0) {
+        await s.close();
+        return null;
+      }
+      if (headEnd > s.total) headEnd = s.total;
+      await s.waitHave(headEnd, (frac) {
+        if (gen != _gen) return;
+        _bufferedMs = null;
+        _emit();
+      });
+      if (gen != _gen) {
+        await s.close();
+        throw PlatformException(code: 'abort', message: 'Loading interrupted');
+      }
+      return s;
+    } catch (e) {
+      await s.close();
+      if (e is PlatformException) rethrow;
+      print('just_audio_vita: not streaming ${u.path}: $e');
+      return null;
+    }
+  }
+
+  // Where the MP4's index (moov) ends, or -1 when the audio comes first and
+  // the index after it: reading that needs the end of the file first.
+  Future<int> _mp4HeadEnd(_Streamer s, int gen) async {
+    var need = 64 * 1024;
+    for (var round = 0; round < 8; round++) {
+      if (need > s.total) need = s.total;
+      await s.waitHave(need, null);
+      final b = await s.readHead(need);
+      var off = 0;
+      var more = false;
+      for (var guard = 0; guard < 32; guard++) {
+        if (off + 16 > b.length) {
+          if (off >= s.total) return -1;
+          need = off + 64 * 1024; // the next box header is past what was read
+          more = true;
+          break;
+        }
+        var size = (b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3];
+        final type = String.fromCharCodes(b.sublist(off + 4, off + 8));
+        if (size == 1) {
+          size = 0;
+          for (var k = 0; k < 8; k++) {
+            size = (size << 8) | b[off + 8 + k];
+          }
+        } else if (size == 0) {
+          size = s.total - off;
+        }
+        if (type == 'moov') return off + size;
+        if (type == 'mdat') return -1;
+        if (size < 8) return -1;
+        off += size;
+      }
+      if (!more) return -1;
+      if (need > 4 * 1024 * 1024) return -1;
+    }
+    return -1;
   }
 
   // ---- download cache -----------------------------------------------------
@@ -250,7 +394,7 @@ class _VitaPlayer extends AudioPlayerPlatform {
   static bool _isRemote(String u) =>
       u.startsWith('http://') || u.startsWith('https://');
   static final _inFlight = <String, Future<String>>{};
-  static const _keep = 3; // files kept in the cache, most recent first
+  static const _keepFiles = 3; // files kept in the cache, most recent first
 
   static String _key(Uri u) {
     var h = 0x811c9dc5;
@@ -274,6 +418,36 @@ class _VitaPlayer extends AudioPlayerPlatform {
     return 'bin';
   }
 
+  static bool _cleaned = false;
+  static Future<Directory> _cacheDir() async {
+    final dir = Directory('${Directory.systemTemp.path}/just_audio_vita');
+    await dir.create(recursive: true);
+    if (!_cleaned) {
+      _cleaned = true; // half-filled files from an earlier run are of no use
+      await for (final e in dir.list()) {
+        if (e is File && e.path.endsWith('.part')) {
+          try {
+            await e.delete();
+          } catch (_) {}
+        }
+      }
+    }
+    return dir;
+  }
+
+  // A finished file for this URL, whatever its extension.
+  static Future<String?> _cachedFile(Uri u) async {
+    final dir = await _cacheDir();
+    final key = _key(u);
+    await for (final e in dir.list()) {
+      final name = e.path.split('/').last;
+      if (e is File && name.startsWith('$key.') && !name.endsWith('.part')) {
+        return e.path;
+      }
+    }
+    return null;
+  }
+
   Future<String> _resolve(_Track t, void Function(double?) progress) {
     if (!_isRemote(t.uri)) return Future.value(t.uri);
     final u = Uri.parse(t.uri);
@@ -287,15 +461,9 @@ class _VitaPlayer extends AudioPlayerPlatform {
 
   Future<String> _download(
       _Track t, Uri u, String key, void Function(double?) progress) async {
-    final dir = Directory('${Directory.systemTemp.path}/just_audio_vita');
-    await dir.create(recursive: true);
-    // A finished file for this URL, whatever its extension.
-    await for (final e in dir.list()) {
-      final name = e.path.split('/').last;
-      if (e is File && name.startsWith('$key.') && !name.endsWith('.part')) {
-        return e.path;
-      }
-    }
+    final dir = await _cacheDir();
+    final have = await _cachedFile(u);
+    if (have != null) return have;
     final client = HttpClient();
     try {
       final req = await client.getUrl(u);
@@ -323,14 +491,14 @@ class _VitaPlayer extends AudioPlayerPlatform {
       await sink.flush();
       await sink.close();
       final done = await part.rename('${dir.path}/$key.$ext');
-      await _evict(dir, keepKey: key);
+      await _evictCache(dir);
       return done.path;
     } finally {
       client.close(force: true);
     }
   }
 
-  Future<void> _evict(Directory dir, {required String keepKey}) async {
+  static Future<void> _evictCache(Directory dir) async {
     try {
       final files = <File>[];
       await for (final e in dir.list()) {
@@ -338,7 +506,7 @@ class _VitaPlayer extends AudioPlayerPlatform {
       }
       files.sort((a, b) =>
           b.statSync().modified.compareTo(a.statSync().modified));
-      for (final f in files.skip(_keep)) {
+      for (final f in files.skip(_keepFiles)) {
         try {
           await f.delete();
         } catch (_) {}
@@ -352,7 +520,7 @@ class _VitaPlayer extends AudioPlayerPlatform {
     if (_polling || _tracks.isEmpty || _events.isClosed) return;
     if (_state == ProcessingStateMessage.idle ||
         _state == ProcessingStateMessage.loading ||
-        _state == ProcessingStateMessage.buffering) {
+        (_state == ProcessingStateMessage.buffering && _stream == null)) {
       return;
     }
     if (!_playing && _state != ProcessingStateMessage.ready) return;
@@ -370,6 +538,22 @@ class _VitaPlayer extends AudioPlayerPlatform {
         _durMs = fileDur - startMs;
         _bufferedMs = _durMs;
         _emit();
+      }
+      final st = _stream;
+      if (st != null) {
+        final stall = ((r['stall'] as num?)?.toInt() ?? 0) != 0;
+        st.lastRd = (r['rd'] as num?)?.toInt() ?? st.lastRd;
+        st.update(
+            rd: st.lastRd,
+            stall: stall,
+            want: (r['want'] as num?)?.toInt() ?? 0);
+        if (stall != _stalled) {
+          _stalled = stall;
+          _state = stall
+              ? ProcessingStateMessage.buffering
+              : ProcessingStateMessage.ready;
+          _emit();
+        }
       }
       final err = (r['err'] as num?)?.toInt() ?? 0;
       if (err != 0 && err != _cErr) {
@@ -485,12 +669,12 @@ class _VitaPlayer extends AudioPlayerPlatform {
     return SetVolumeResponse();
   }
 
-  // The console plays at 1.0 only. These are accepted so just_audio's own
-  // state stays consistent; nothing changes in the sound. (Time-stretching
-  // is the next piece of work.)
+  // Speed is Sonic's time-stretch in the C player: pitch stays put.
   @override
-  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async =>
-      SetSpeedResponse();
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest request) async {
+    await _c('setSpeed', {'milli': (request.speed * 1000).round()});
+    return SetSpeedResponse();
+  }
 
   @override
   Future<SetPitchResponse> setPitch(SetPitchRequest request) async =>
@@ -583,5 +767,263 @@ class _VitaPlayer extends AudioPlayerPlatform {
   Future<DisposeResponse> dispose(DisposeRequest request) async {
     await shutdown();
     return DisposeResponse();
+  }
+}
+
+
+// A file on the card that a ranged download fills while the player reads it.
+class _Streamer {
+  _Streamer(this.uri, this.headers, this.base);
+
+  final Uri uri;
+  final Map<String, String>? headers;
+  final String base;
+  String get path => '$base.part';
+
+  int total = 0;
+  String mime = '';
+  int lastRd = 0;
+
+  static const _ahead = 4 * 1024 * 1024; // bytes kept ready past the read point
+  final _have = <List<int>>[]; // sorted, merged [start, end)
+  RandomAccessFile? _raf;
+  HttpClient? _client;
+  int _run = 0;
+  int _need = 0;
+  int _runPos = -1;
+  bool _fetching = false;
+  bool _closed = false;
+  DateTime _retryAt = DateTime.fromMillisecondsSinceEpoch(0);
+  void Function(int, int)? _out;
+
+  /// Bytes in the file from the start, in one piece.
+  int get contiguous => _have.isNotEmpty && _have[0][0] == 0 ? _have[0][1] : 0;
+
+  /// The end of the stretch that holds [at], or [at] if nothing there yet.
+  int endFrom(int at) {
+    for (final iv in _have) {
+      if (iv[0] <= at && iv[1] > at) return iv[1];
+    }
+    return at;
+  }
+
+  bool get _complete =>
+      total > 0 && _have.length == 1 && _have[0][0] == 0 && _have[0][1] >= total;
+
+  void _add(int s, int e) {
+    if (e <= s) return;
+    var ns = s, ne = e;
+    _have.removeWhere((iv) {
+      if (iv[1] < ns || iv[0] > ne) return false;
+      if (iv[0] < ns) ns = iv[0];
+      if (iv[1] > ne) ne = iv[1];
+      return true;
+    });
+    _have.add([ns, ne]);
+    _have.sort((a, b) => a[0].compareTo(b[0]));
+  }
+
+  int _firstGap(int from) {
+    var at = from;
+    for (final iv in _have) {
+      if (iv[0] <= at && iv[1] > at) at = iv[1];
+    }
+    return at;
+  }
+
+  int _limitAfter(int from) {
+    for (final iv in _have) {
+      if (iv[0] > from) return iv[0];
+    }
+    return total;
+  }
+
+  void _headers(HttpClientRequest req) {
+    headers?.forEach(req.headers.set);
+  }
+
+  /// The first request, from byte 0. False when the server will not do ranges.
+  Future<bool> begin() async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    _client = client;
+    final req = await client.getUrl(uri);
+    _headers(req);
+    req.headers.set('Range', 'bytes=0-');
+    req.followRedirects = true;
+    final resp = await req.close();
+    final m = RegExp(r'/(\d+)$').firstMatch(resp.headers.value('content-range') ?? '');
+    final size = m == null ? -1 : int.parse(m.group(1)!);
+    if (resp.statusCode != 206 || size <= 0 || size > 0x7fffffff) {
+      client.close(force: true); // a full-file answer would be the whole book
+      _client = null;
+      return false;
+    }
+    total = size;
+    mime = resp.headers.contentType?.mimeType ?? '';
+    _raf = await File(path).open(mode: FileMode.write);
+    final run = ++_run;
+    _fetching = true;
+    _runPos = 0;
+    unawaited(_consume(run, client, resp, 0, _limitAfter(0)));
+    return true;
+  }
+
+  void attach(void Function(int, int) out) {
+    _out = out;
+    for (final iv in _have) {
+      out(iv[0], iv[1]);
+    }
+  }
+
+  Future<void> waitHave(int end, void Function(double?)? progress) async {
+    final until = DateTime.now().add(const Duration(seconds: 90));
+    var lastProgress = DateTime.now();
+    while (contiguous < end) {
+      if (_closed) {
+        throw PlatformException(code: 'abort', message: 'Closed');
+      }
+      if (DateTime.now().isAfter(until)) {
+        throw TimeoutException('waiting for the first bytes');
+      }
+      if (progress != null &&
+          DateTime.now().difference(lastProgress).inMilliseconds > 1000) {
+        lastProgress = DateTime.now();
+        progress(total > 0 ? contiguous / end : null);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+  }
+
+  Future<List<int>> readHead(int n) async {
+    final f = await File(path).open();
+    try {
+      return await f.read(n);
+    } finally {
+      await f.close();
+    }
+  }
+
+  Future<void> _consume(int run, HttpClient client, HttpClientResponse resp,
+      int from, int limit) async {
+    var pos = from;
+    var pend = from;
+    var last = DateTime.now();
+    try {
+      await for (final chunk in resp) {
+        if (run != _run || _closed) break;
+        final raf = _raf;
+        if (raf == null) break;
+        var data = chunk;
+        if (pos + data.length > total) data = data.sublist(0, total - pos);
+        await raf.setPosition(pos);
+        await raf.writeFrom(data);
+        if (run != _run || _closed) break;
+        _add(pos, pos + data.length);
+        pos += data.length;
+        _runPos = pos;
+        final now = DateTime.now();
+        if (pos - pend >= 65536 || now.difference(last).inMilliseconds > 400) {
+          _out?.call(pend, pos);
+          pend = pos;
+          last = now;
+        }
+        if (pos >= limit || pos >= total) break;
+        // Far enough ahead of the player: stop reading, and the socket backs up.
+        while (run == _run && !_closed && pos > _need + _ahead) {
+          if (pos > pend) {
+            _out?.call(pend, pos);
+            pend = pos;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+      }
+      if (pos > pend && run == _run && !_closed) _out?.call(pend, pos);
+    } catch (e) {
+      if (run == _run && !_closed) {
+        _retryAt = DateTime.now().add(const Duration(seconds: 3));
+        print('just_audio_vita: stream read: $e');
+      }
+    } finally {
+      client.close(force: true);
+      if (identical(_client, client)) _client = null;
+      if (run == _run) _fetching = false;
+    }
+  }
+
+  Future<void> _request(int run, int from) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    _client = client;
+    try {
+      final req = await client.getUrl(uri);
+      _headers(req);
+      req.headers.set('Range', 'bytes=$from-');
+      req.followRedirects = true;
+      final resp = await req.close();
+      if (run != _run || _closed) {
+        client.close(force: true);
+        return;
+      }
+      if (resp.statusCode != 206) throw HttpException('HTTP ${resp.statusCode}');
+      await _consume(run, client, resp, from, _limitAfter(from));
+    } catch (e) {
+      client.close(force: true);
+      if (run == _run && !_closed) {
+        _fetching = false;
+        _retryAt = DateTime.now().add(const Duration(seconds: 3));
+        print('just_audio_vita: stream request: $e');
+      }
+    }
+  }
+
+  void _startRun(int from) {
+    final run = ++_run;
+    _client?.close(force: true);
+    _client = null;
+    _fetching = true;
+    _runPos = from;
+    unawaited(_request(run, from));
+  }
+
+  /// Called with the C player's progress, a few times a second.
+  void update({required int rd, required bool stall, required int want}) {
+    if (_closed || total <= 0) return;
+    _need = stall ? want : rd;
+    if (stall) {
+      // The C side keeps a short table of ready ranges; if it lost the one it
+      // is waiting for, tell it again.
+      for (final iv in _have) {
+        if (iv[0] <= want && iv[1] > want) {
+          _out?.call(iv[0], iv[1]);
+          break;
+        }
+      }
+    }
+    final gap = _firstGap(_need);
+    if (gap >= total) return; // everything from here to the end is in
+    if (gap > _need + _ahead) return; // far enough ahead
+    if (_fetching && _runPos == gap) return; // the running request supplies it
+    if (DateTime.now().isBefore(_retryAt)) return;
+    _startRun(gap);
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _run++;
+    _client?.close(force: true);
+    _client = null;
+    final done = _complete;
+    try {
+      await _raf?.close();
+    } catch (_) {}
+    _raf = null;
+    try {
+      if (done) {
+        await File(path).rename('$base.${_VitaPlayer._extFor(mime, uri)}');
+        await _VitaPlayer._evictCache(File(path).parent);
+      } else {
+        await File(path).delete();
+      }
+    } catch (_) {}
   }
 }
