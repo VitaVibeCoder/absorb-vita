@@ -54,6 +54,7 @@ typedef struct Player {
   char open_path[512];
   char open_hdrs[1024];
   volatile int opening;
+  volatile int open_gen;   // bumped by each setSource; an older open must not clear `opening`
   volatile int interrupt;  // a command is waiting: blocked reads give up
 
   // Output.
@@ -280,6 +281,11 @@ static void finished(Player* p) {
 }
 
 static void grain(Player* p) {
+  // A pause closes the port; resume reopens it at the same format.
+  if (p->port < 0 && p->port_rate && p->port_ch && open_port(p, p->port_rate, p->port_ch) != 0) {
+    p->state = kPaused;
+    return;
+  }
   const int n = produce(p);
   if (n < 0) {
     if (p->err == 0) {
@@ -434,6 +440,7 @@ static void open_failed(Player* p, int code, const char* why) {
 // Runs on the player thread (kCmdOpen): opens p->open_path, a file on the card
 // or a URL, and leaves the player prepared. p->opening is 1 until it is done.
 static void do_open(Player* p) {
+  const int gen = p->open_gen;
   release_source(p);
   p->err = 0;
   p->err_what[0] = 0;
@@ -451,7 +458,7 @@ static void do_open(Player* p) {
     const int rc = c ? http_get_range(c, p->open_path, hv, 0, 1, NULL, p_abort, p, &res) : -1;
     http_conn_free(c);
     if (p->interrupt) {
-      p->opening = 0;
+      if (gen == p->open_gen) p->opening = 0;
       return;
     }
     if (rc != 0 || res.status != 206 || res.total == 0) {
@@ -460,20 +467,20 @@ static void do_open(Player* p) {
       else if (res.status == 200) snprintf(why, sizeof why, "the server does not support ranges");
       else snprintf(why, sizeof why, "HTTP %d", res.status);
       open_failed(p, res.status ? res.status : -1, why);
-      p->opening = 0;
+      if (gen == p->open_gen) p->opening = 0;
       return;
     }
     const uint64_t total = res.total;
-    BlockCache* bc = bc_open(p->open_path, total, p->open_hdrs, 32);
+    BlockCache* bc = bc_open(p->open_path, total, p->open_hdrs, 16);
     HttpSrc* hs = httpsrc_open(p->open_path, total, p->open_hdrs);
     sceKernelLockMutex(p->netlock, 1, NULL);
     p->bc = bc;
     p->hs = hs;
     sceKernelUnlockMutex(p->netlock, 1);
     if (!bc || !hs) {
-      open_failed(p, -1, "out of memory");
+      open_failed(p, -1, !bc ? "out of memory (index cache)" : "out of memory (stream buffer or thread)");
       release_source(p);
-      p->opening = 0;
+      if (gen == p->open_gen) p->opening = 0;
       return;
     }
     media = httpsrc_reader(hs);
@@ -482,7 +489,7 @@ static void do_open(Player* p) {
     p->fd = sceIoOpen(p->open_path, SCE_O_RDONLY, 0);
     if (p->fd < 0) {
       open_failed(p, p->fd, "cannot open the file");
-      p->opening = 0;
+      if (gen == p->open_gen) p->opening = 0;
       return;
     }
     const SceOff end = sceIoLseek(p->fd, 0, SCE_SEEK_END);
@@ -496,7 +503,7 @@ static void do_open(Player* p) {
   if (!p->soft) {
     if (p->interrupt) {
       release_source(p);
-      p->opening = 0;
+      if (gen == p->open_gen) p->opening = 0;
       return;
     }
     open_failed(p, err,
@@ -504,7 +511,7 @@ static void do_open(Player* p) {
                 : err == SOFT_IO        ? "cannot read the start of the file"
                                         : "cannot open");
     release_source(p);
-    p->opening = 0;
+    if (gen == p->open_gen) p->opening = 0;
     return;
   }
   p->dur = soft_duration(p->soft);
@@ -514,10 +521,11 @@ static void do_open(Player* p) {
   ok = 1;
   fvita_log("just_audio_vita", "%s: opened %s%s, %.1f s", p->id, p->hs ? "stream " : "", p->open_path, p->dur);
   if (ok) p->ev_prepared++;
-  p->opening = 0;
+  if (gen == p->open_gen) p->opening = 0;
 }
 
 static int set_source(Player* p, const char* path, const char* hdrs, char* out, size_t cap) {
+  p->open_gen++;
   p->opening = 1;
   snprintf(p->open_path, sizeof p->open_path, "%s", path);
   snprintf(p->open_hdrs, sizeof p->open_hdrs, "%s", hdrs);
