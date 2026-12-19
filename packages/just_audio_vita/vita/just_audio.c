@@ -6,9 +6,11 @@
 // sample rate and channel count, the way ABSvita does. Nothing here uses the
 // console's sceAvPlayer or sceAudiodec.
 //
-// The file may still be filling: Dart streams it in byte ranges and tells this
-// side which ranges are there (`ranges`). A read of anything else waits, and
-// `poll` says where (`stall`, `want`), so Dart knows what to fetch next.
+// A source is a file on the card or an http(s) URL. A URL is streamed the way
+// ABSvita does it: a fetch thread keeps a 4 MB ring buffer filled with one
+// ranged GET (HTTPS through mbedTLS), and an MP4's index is read through a
+// small block cache on a second connection, so a long book starts at once and
+// a seek only refetches what it needs.
 #include <fvita_plugin.h>
 
 #include <psp2/audioout.h>
@@ -21,12 +23,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "net/blockcache.h"
+#include "net/http.h"
+#include "net/httpsrc.h"
 #include "soft.h"
 #include "sonic/sonic.h"
 
 enum { kPlayers = 6, kOutFrames = 1024 };
 enum { kIdle, kPrepared, kPlaying, kPaused, kCompleted };
-enum { kCmdNone, kCmdPlay, kCmdPause, kCmdSeek, kCmdRelease, kCmdQuit };
+enum { kCmdNone, kCmdPlay, kCmdPause, kCmdSeek, kCmdRelease, kCmdQuit, kCmdOpen };
 
 typedef struct Player {
   char id[40];
@@ -42,13 +47,14 @@ typedef struct Player {
   Soft* soft;
   double dur;  // seconds; 0 if unknown
 
-  // Streaming: only byte ranges listed here may be read; other reads wait.
-  int streaming;
-  int64_t total;
-  int64_t rs[24], re[24];
-  int nr;
-  volatile int64_t want, rd;
-  volatile int stalled, closing;
+  // A URL source (see the top of the file), and what the open command needs.
+  SceUID netlock;
+  HttpSrc* hs;
+  BlockCache* bc;
+  char open_path[512];
+  char open_hdrs[1024];
+  volatile int opening;
+  volatile int interrupt;  // a command is waiting: blocked reads give up
 
   // Output.
   int port, port_rate, port_ch;
@@ -72,19 +78,12 @@ typedef struct Player {
 
 static Player g_players[kPlayers];
 static SceUID g_lock = -1;
-static SceUID g_rlock = -1;
 
 static void lock(void) {
   if (g_lock >= 0) sceKernelLockMutex(g_lock, 1, NULL);
 }
 static void unlock(void) {
   if (g_lock >= 0) sceKernelUnlockMutex(g_lock, 1);
-}
-static void r_lock(void) {
-  if (g_rlock >= 0) sceKernelLockMutex(g_rlock, 1, NULL);
-}
-static void r_unlock(void) {
-  if (g_rlock >= 0) sceKernelUnlockMutex(g_rlock, 1);
 }
 
 static Player* find(const char* id) {
@@ -94,94 +93,27 @@ static Player* find(const char* id) {
   return NULL;
 }
 
-// ---- which bytes of the file are there ---------------------------------------
-
-static void ranges_clear(Player* p) {
-  r_lock();
-  p->nr = 0;
-  r_unlock();
-}
-static void ranges_add(Player* p, int64_t s, int64_t e) {
-  if (e <= s) return;
-  r_lock();
-  for (int i = 0; i < p->nr;) {
-    if (p->re[i] < s || p->rs[i] > e) {
-      i++;
-      continue;
-    }
-    if (p->rs[i] < s) s = p->rs[i];  // overlap or touch: merge
-    if (p->re[i] > e) e = p->re[i];
-    for (int j = i + 1; j < p->nr; j++) {
-      p->rs[j - 1] = p->rs[j];
-      p->re[j - 1] = p->re[j];
-    }
-    p->nr--;
-  }
-  if (p->nr == 24) {  // full: forget the oldest; Dart re-sends what a stall asks for
-    for (int j = 1; j < p->nr; j++) {
-      p->rs[j - 1] = p->rs[j];
-      p->re[j - 1] = p->re[j];
-    }
-    p->nr--;
-  }
-  p->rs[p->nr] = s;
-  p->re[p->nr] = e;
-  p->nr++;
-  r_unlock();
-}
-// The end of the ready range that holds `off`, or `off` itself if none does.
-static int64_t ranges_end(Player* p, int64_t off) {
-  int64_t e = off;
-  r_lock();
-  for (int i = 0; i < p->nr; i++) {
-    if (p->rs[i] <= off && p->re[i] > off) {
-      e = p->re[i];
-      break;
-    }
-  }
-  r_unlock();
-  return e;
-}
-
-// Waits until n bytes at `off` are in the file and returns how many may be
-// read (0 at the end of the file); -1 when the wait was cut short: the player
-// is closing, a command is waiting, or 120 s passed.
-static int64_t gate_read(Player* p, int64_t off, int64_t n) {
-  if (!p->streaming) return n;
-  if (off >= p->total) return 0;
-  if (off + n > p->total) n = p->total - off;
-  const uint64_t t0 = sceKernelGetProcessTimeWide();
-  for (;;) {
-    const int64_t e = ranges_end(p, off);
-    if (e - off >= n) {
-      p->stalled = 0;
-      p->rd = off + n;
-      return n;
-    }
-    p->want = e;  // the first byte that is not there
-    p->stalled = 1;
-    if (!p->alive || p->closing || p->cmd != kCmdNone) {
-      p->stalled = 0;
-      return -1;
-    }
-    if (sceKernelGetProcessTimeWide() - t0 > 120ULL * 1000000ULL) {
-      p->stalled = 0;
-      fvita_log("just_audio_vita", "%s: stream stalled 120 s at byte %lld", p->id, (long long)off);
-      return -1;
-    }
-    sceKernelDelayThread(20000);
-  }
-}
-
-// The Reader the decoders read through.
+// The Reader for a file on the card.
 static int file_read(void* ctx, uint64_t off, void* buf, uint32_t n) {
   Player* p = ctx;
   if (p->fd < 0) return -1;
-  const int64_t ok = gate_read(p, (int64_t)off, n);
-  if (ok < 0) return -3;  // interrupted: the decoder retries
-  if (ok == 0) return 0;
-  const int got = sceIoPread(p->fd, buf, (SceSize)ok, (SceOff)off);
+  const int got = sceIoPread(p->fd, buf, (SceSize)n, (SceOff)off);
   return got < 0 ? -1 : got;
+}
+
+// Lets a blocked network read give up, or go on.
+static void interrupt_io(Player* p, int on) {
+  p->interrupt = on;
+  if (p->netlock < 0) return;
+  sceKernelLockMutex(p->netlock, 1, NULL);
+  if (p->hs) httpsrc_interrupt(p->hs, on);
+  if (p->bc) bc_interrupt(p->bc, on);
+  sceKernelUnlockMutex(p->netlock, 1);
+}
+
+static int p_abort(void* ud) {
+  Player* p = ud;
+  return p->interrupt || !p->alive;
 }
 
 // ---- output -------------------------------------------------------------------
@@ -332,6 +264,7 @@ static int produce(Player* p) {
     if (rc < 0) return rc;
     if (rc == 0 && !p->end_of_media) {
       // Waiting on bytes (or a command): give it a moment, but not for ever.
+      if (p->hs && httpsrc_state(p->hs) == HSRC_FAILED) return -1;
       if (p->cmd != kCmdNone || !p->alive || ++waits > 25) break;
       sceKernelDelayThread(4000);
     }
@@ -395,6 +328,14 @@ static void release_source(Player* p) {
   }
   soft_close(p->soft);
   p->soft = NULL;
+  if (p->netlock >= 0) sceKernelLockMutex(p->netlock, 1, NULL);
+  HttpSrc* hs = p->hs;
+  BlockCache* bc = p->bc;
+  p->hs = NULL;
+  p->bc = NULL;
+  if (p->netlock >= 0) sceKernelUnlockMutex(p->netlock, 1);
+  if (hs) httpsrc_close(hs);
+  if (bc) bc_close(bc);
   if (p->fd >= 0) sceIoClose(p->fd);
   p->fd = -1;
   p->dur = 0;
@@ -403,10 +344,18 @@ static void release_source(Player* p) {
   p->state = kIdle;
 }
 
+static void do_open(Player* p);
+
 static void do_cmd(Player* p) {
   const int cmd = p->cmd;
   const int arg = p->cmd_arg;
+  p->cmd = kCmdNone;  // taken: the caller may go on while this runs
+  if (cmd != kCmdOpen) interrupt_io(p, 0);
   switch (cmd) {
+    case kCmdOpen:
+      interrupt_io(p, 0);
+      do_open(p);
+      break;
     case kCmdPlay:
       if (p->soft) {
         if (p->state == kCompleted) {
@@ -440,7 +389,6 @@ static void do_cmd(Player* p) {
     default:
       break;
   }
-  p->cmd = kCmdNone;
 }
 
 static int player_thread(SceSize args, void* argp) {
@@ -456,16 +404,18 @@ static int player_thread(SceSize args, void* argp) {
 
 // Hands a command to the thread and waits for it to be taken, up to 2 s.
 static void command(Player* p, int cmd, int arg) {
-  for (int i = 0; i < 200 && p->cmd != kCmdNone; i++) sceKernelDelayThread(10 * 1000);
+  interrupt_io(p, 1);  // a read blocked on the network gives up, then the command runs
+  for (int i = 0; i < 300 && p->cmd != kCmdNone; i++) sceKernelDelayThread(10 * 1000);
   p->cmd_arg = arg;
   __sync_synchronize();
   p->cmd = cmd;
-  for (int i = 0; i < 200 && p->cmd != kCmdNone; i++) sceKernelDelayThread(10 * 1000);
+  for (int i = 0; i < 300 && p->cmd != kCmdNone; i++) sceKernelDelayThread(10 * 1000);
 }
 
 // ---- the channel ----------------------------------------------------------------------
 
 // `url` as Dart sends it: a device path (`ux0:...`), or one behind `file://`.
+static int is_url(const char* s);
 static void url_to_path(const char* url, char* out, size_t cap) {
   if (strncmp(url, "file://", 7) == 0) url += 7;
   if (url[0] == '/' && strstr(url, ":") != NULL && url[1] != '/') url++;
@@ -473,56 +423,120 @@ static void url_to_path(const char* url, char* out, size_t cap) {
   snprintf(out, cap, "%s", url);
 }
 
-static int set_source(Player* p, const char* path, int total, int head, char* out, size_t cap) {
-  command(p, kCmdRelease, 0);
-  snprintf(p->path, sizeof p->path, "%s", path);
-  p->streaming = total > 0;
-  p->total = total > 0 ? (int64_t)(unsigned)total : 0;
-  p->want = p->rd = 0;
-  p->stalled = p->closing = 0;
+static int is_url(const char* s) { return strncmp(s, "http://", 7) == 0 || strncmp(s, "https://", 8) == 0; }
+
+static void open_failed(Player* p, int code, const char* why) {
+  p->err = code ? code : -1;
+  snprintf(p->err_what, sizeof p->err_what, "%s", why);
+  fvita_log("just_audio_vita", "%s: open failed: %s (%d)", p->id, why, code);
+}
+
+// Runs on the player thread (kCmdOpen): opens p->open_path, a file on the card
+// or a URL, and leaves the player prepared. p->opening is 1 until it is done.
+static void do_open(Player* p) {
+  release_source(p);
   p->err = 0;
   p->err_what[0] = 0;
-  ranges_clear(p);
-  if (p->streaming) ranges_add(p, 0, (int64_t)(unsigned)head);
-  p->fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-  if (p->fd < 0) return fvita_reply_err(out, cap, "source", path, p->fd);
-  p->reader.ctx = p;
-  p->reader.read_at = file_read;
-  if (p->streaming) {
-    p->reader.size = (uint64_t)p->total;
+  Reader media, tables;
+  memset(&media, 0, sizeof media);
+  int ok = 0;
+  if (is_url(p->open_path)) {
+    char hbuf[1024];
+    const char* hv[10];
+    snprintf(hbuf, sizeof hbuf, "%s", p->open_hdrs);
+    http_headers_split(hbuf, hv, 10);
+    // How big is it, and does the server do ranges? One tiny request says.
+    HttpConn* c = http_conn_new();
+    HttpRangeResult res;
+    const int rc = c ? http_get_range(c, p->open_path, hv, 0, 1, NULL, p_abort, p, &res) : -1;
+    http_conn_free(c);
+    if (p->interrupt) {
+      p->opening = 0;
+      return;
+    }
+    if (rc != 0 || res.status != 206 || res.total == 0) {
+      char why[128];
+      if (rc != 0) snprintf(why, sizeof why, "cannot reach the server: %s", res.err);
+      else if (res.status == 200) snprintf(why, sizeof why, "the server does not support ranges");
+      else snprintf(why, sizeof why, "HTTP %d", res.status);
+      open_failed(p, res.status ? res.status : -1, why);
+      p->opening = 0;
+      return;
+    }
+    const uint64_t total = res.total;
+    BlockCache* bc = bc_open(p->open_path, total, p->open_hdrs, 32);
+    HttpSrc* hs = httpsrc_open(p->open_path, total, p->open_hdrs);
+    sceKernelLockMutex(p->netlock, 1, NULL);
+    p->bc = bc;
+    p->hs = hs;
+    sceKernelUnlockMutex(p->netlock, 1);
+    if (!bc || !hs) {
+      open_failed(p, -1, "out of memory");
+      release_source(p);
+      p->opening = 0;
+      return;
+    }
+    media = httpsrc_reader(hs);
+    tables = bc_reader(bc);
   } else {
+    p->fd = sceIoOpen(p->open_path, SCE_O_RDONLY, 0);
+    if (p->fd < 0) {
+      open_failed(p, p->fd, "cannot open the file");
+      p->opening = 0;
+      return;
+    }
     const SceOff end = sceIoLseek(p->fd, 0, SCE_SEEK_END);
-    p->reader.size = end < 0 ? 0 : (uint64_t)end;
+    media.ctx = p;
+    media.read_at = file_read;
+    media.size = end < 0 ? 0 : (uint64_t)end;
+    tables = media;
   }
   int err = 0;
-  p->soft = soft_open(&p->reader, &err);
+  p->soft = soft_open(&media, &tables, &err);
   if (!p->soft) {
-    sceIoClose(p->fd);
-    p->fd = -1;
-    const char* why = err == SOFT_UNSUPPORTED ? "not an MP3 or AAC file this player can decode"
-                      : err == SOFT_IO       ? "cannot read the start of the file"
-                                             : "cannot open";
-    fvita_log("just_audio_vita", "%s: %s (%d) %s", p->id, why, err, path);
-    return fvita_reply_err(out, cap, "source", why, err);
+    if (p->interrupt) {
+      release_source(p);
+      p->opening = 0;
+      return;
+    }
+    open_failed(p, err,
+                err == SOFT_UNSUPPORTED ? "not an MP3 or AAC file this player can decode"
+                : err == SOFT_IO        ? "cannot read the start of the file"
+                                        : "cannot open");
+    release_source(p);
+    p->opening = 0;
+    return;
   }
   p->dur = soft_duration(p->soft);
   reset_decode(p, 0);
   p->state = kPrepared;
-  p->ev_prepared++;
   p->gain_dirty = 1;
-  fvita_log("just_audio_vita", "%s: opened %s%s, %.1f s", p->id, p->streaming ? "streaming " : "", path, p->dur);
-  return fvita_reply_ok(out, cap, "{\"kind\":\"soft\",\"duration_ms\":%llu}", (unsigned long long)(p->dur * 1000.0));
+  ok = 1;
+  fvita_log("just_audio_vita", "%s: opened %s%s, %.1f s", p->id, p->hs ? "stream " : "", p->open_path, p->dur);
+  if (ok) p->ev_prepared++;
+  p->opening = 0;
+}
+
+static int set_source(Player* p, const char* path, const char* hdrs, char* out, size_t cap) {
+  p->opening = 1;
+  snprintf(p->open_path, sizeof p->open_path, "%s", path);
+  snprintf(p->open_hdrs, sizeof p->open_hdrs, "%s", hdrs);
+  command(p, kCmdOpen, 0);
+  // The open runs on the player thread and may take a while (a server to
+  // reach, an index to read); Dart waits on `poll` (opening, prepared, err).
+  return fvita_reply_ok(out, cap, "{\"pending\":1}");
 }
 
 static int poll_reply(Player* p, char* out, size_t cap) {
   char durs[24];
   if (p->soft == NULL || p->dur <= 0) snprintf(durs, sizeof durs, "null");
   else snprintf(durs, sizeof durs, "%llu", (unsigned long long)(p->dur * 1000.0));
+  const int hs = p->hs ? httpsrc_state(p->hs) : HSRC_OK;
   return fvita_reply_ok(out, cap,
                         "{\"state\":%d,\"pos\":%llu,\"dur\":%s,\"prepared\":%u,\"complete\":%u,\"seek\":%u,"
-                        "\"err\":%d,\"err_what\":\"%s\",\"stall\":%d,\"want\":%lld,\"rd\":%lld}",
+                        "\"err\":%d,\"err_what\":\"%s\",\"opening\":%d,\"stall\":%d,\"net\":%d}",
                         p->state, (unsigned long long)(p->pos_s * 1000.0), durs, p->ev_prepared, p->ev_complete,
-                        p->ev_seek, p->err, p->err_what, (int)p->stalled, (long long)p->want, (long long)p->rd);
+                        p->ev_seek, p->err, p->err_what, (int)p->opening, hs == HSRC_OK ? 0 : 1, hs);
 }
 
 static int handle(const char* method, const char* body, size_t len, char* out, size_t cap) {
@@ -533,7 +547,6 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
   if (strcmp(method, "ranges") == 0) {
     Player* q = find(id);
     if (q == NULL) return fvita_reply_err(out, cap, "args", "no such player", 0);
-    ranges_add(q, (int64_t)(unsigned)fvita_json_int(body, len, "s", 0), (int64_t)(unsigned)fvita_json_int(body, len, "e", 0));
     return fvita_reply_ok(out, cap, "null");
   }
   // Progress is read-only and Dart asks for it while a setSource that is itself
@@ -560,6 +573,7 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
       snprintf(p->id, sizeof p->id, "%s", id);
       p->port = -1;
       p->fd = -1;
+      p->netlock = sceKernelCreateMutex("fvita-just-audio-n", 0, 0, NULL);
       p->volume = 1;
       p->speed = 1;
       p->son_speed = 1;
@@ -584,18 +598,21 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
     SceUInt timeout = 2000 * 1000;
     sceKernelWaitThreadEnd(p->thread, NULL, &timeout);
     fvita_thread_delete(p->thread);
+    if (p->netlock >= 0) sceKernelDeleteMutex(p->netlock);
+    p->netlock = -1;
     p->id[0] = 0;
     n = fvita_reply_ok(out, cap, "null");
   } else if (strcmp(method, "setSource") == 0) {
-    char url[256] = "";
+    char url[512] = "";
     if (fvita_json_str(body, len, "url", url, sizeof url) <= 0) {
       n = fvita_reply_err(out, cap, "args", "no url", 0);
     } else {
-      char path[256];
-      url_to_path(url, path, sizeof path);
-      // `total`: the full size of a file Dart is still filling; `head`: the
-      // bytes already in it from the start.
-      n = set_source(p, path, fvita_json_int(body, len, "total", 0), fvita_json_int(body, len, "head", 0), out, cap);
+      char hdrs[1024] = "";
+      fvita_json_str(body, len, "headers", hdrs, sizeof hdrs);
+      char path[512];
+      if (is_url(url)) snprintf(path, sizeof path, "%s", url);
+      else url_to_path(url, path, sizeof path);
+      n = set_source(p, path, hdrs, out, cap);
     }
   } else if (strcmp(method, "resume") == 0) {
     p->err = 0;
@@ -636,6 +653,5 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
 
 __attribute__((constructor)) static void reg(void) {
   g_lock = sceKernelCreateMutex("fvita-just-audio", 0, 0, NULL);
-  g_rlock = sceKernelCreateMutex("fvita-just-audio-r", 0, 0, NULL);
   fvita_channel_register("vita/just_audio", handle);
 }

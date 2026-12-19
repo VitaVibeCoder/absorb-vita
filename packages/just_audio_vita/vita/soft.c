@@ -15,7 +15,7 @@ enum { kInCap = 16 * 1024, kInStep = 4096, kInLow = 2560 };
 
 struct Soft {
   int kind;
-  Reader media;
+  Reader media, tables;
   // AAC
   AacStream aac;
   int aac_open;
@@ -30,7 +30,7 @@ struct Soft {
   int16_t mp3pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
 };
 
-Soft* soft_open(const Reader* r, int* err) {
+Soft* soft_open(const Reader* r, const Reader* tables, int* err) {
   *err = 0;
   uint8_t head[16];
   memset(head, 0, sizeof head);
@@ -45,15 +45,16 @@ Soft* soft_open(const Reader* r, int* err) {
     return NULL;
   }
   s->media = *r;
+  s->tables = tables ? *tables : *r;
   const int mp4 = memcmp(head + 4, "ftyp", 4) == 0;
   const int mp3 = memcmp(head, "ID3", 3) == 0 || (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0);
   if (mp4) {
     uint64_t off = 0, size = 0;
-    if (mp4_find_moov(&s->media, &off, &size) != 0) {
+    if (mp4_find_moov(&s->tables, &off, &size) != 0) {
       *err = SOFT_UNSUPPORTED;
       goto fail;
     }
-    if (aacs_open_at(&s->aac, &s->media, &s->media, off, size) != 0) {
+    if (aacs_open_at(&s->aac, &s->media, &s->tables, off, size) != 0) {
       *err = SOFT_UNSUPPORTED;  // not AAC (or not decodable)
       goto fail;
     }

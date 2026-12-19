@@ -1,6 +1,6 @@
 name: just_audio_vita
 description: PS Vita implementation of just_audio, with its own software-decoding C player (MP3, AAC) and Sonic speed.
-version: 0.4.0
+version: 0.5.0
 publish_to: none
 
 environment:

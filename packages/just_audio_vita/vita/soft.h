@@ -11,8 +11,10 @@ enum { SOFT_EOF = 0, SOFT_ERR = -1, SOFT_IO = -2, SOFT_INTERRUPTED = -3, SOFT_UN
 
 typedef struct Soft Soft;
 
-// Sniffs the first bytes: ID3 or an MPEG sync is MP3, `ftyp` is MP4.
-Soft* soft_open(const Reader* r, int* err);
+// Sniffs the first bytes: ID3 or an MPEG sync is MP3, `ftyp` is MP4. `tables` is
+// where an MP4's index is read from (random access); pass the same reader as
+// `media` when there is only one.
+Soft* soft_open(const Reader* media, const Reader* tables, int* err);
 // Seek to t seconds; *actual is where it landed. 0 ok.
 int soft_seek(Soft* s, double t, double* actual);
 // Interleaved s16. Frames (>0), SOFT_EOF, or a negative code; SOFT_IO and
