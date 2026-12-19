@@ -7,8 +7,9 @@
 #include "dbg.h"
 #include "osal.h"
 
-#define RING_SIZE (4u << 20)
-#define KEEP_BEHIND (256u * 1024)  /* bytes kept before the read point (small seeks back) */
+#define RING_MAX (2u << 20)  /* ring size tried first; halves down to RING_MIN if memory is tight */
+#define RING_MIN (512u * 1024)
+#define KEEP_BEHIND_MAX (256u * 1024)
 #define AHEAD_REACH (512u * 1024)  /* reads this far past the fill point wait instead of restarting */
 #define NO_WANT UINT64_MAX
 
@@ -18,6 +19,7 @@ struct HttpSrc {
     const char *hv[10];
     volatile uint64_t size;
     uint8_t *ring;
+    uint32_t rsz;                /* ring size */
     uint64_t win_start, win_end; /* valid file range held in the ring */
     uint64_t rd;                 /* end of the last read */
     volatile uint64_t want;      /* restart request (or NO_WANT) */
@@ -27,22 +29,24 @@ struct HttpSrc {
     Thread th;
 };
 
-/* Called by curl with body bytes; copies them in at win_end, waiting for space. */
+static uint32_t keep_behind(const struct HttpSrc *s) { return s->rsz / 8 < KEEP_BEHIND_MAX ? s->rsz / 8 : KEEP_BEHIND_MAX; }
+
+/* Called with body bytes; copies them in at win_end, waiting for space. */
 static int ring_sink(void *ud, const uint8_t *data, uint32_t n) {
     HttpSrc *s = ud;
     mutex_lock(&s->lock);
     while (n) {
         if (s->quit || s->want != NO_WANT) { mutex_unlock(&s->lock); return -1; }
-        uint64_t keep_from = s->rd > KEEP_BEHIND ? s->rd - KEEP_BEHIND : 0;
+        uint64_t keep_from = s->rd > keep_behind(s) ? s->rd - keep_behind(s) : 0;
         if (keep_from > s->win_start) s->win_start = keep_from < s->win_end ? keep_from : s->win_end;
-        uint32_t space = RING_SIZE - (uint32_t)(s->win_end - s->win_start);
+        uint32_t space = s->rsz - (uint32_t)(s->win_end - s->win_start);
         if (!space) {
             cond_wait_ms(&s->cv, &s->lock, 100);
             continue;
         }
         uint32_t k = n < space ? n : space;
-        uint32_t at = (uint32_t)(s->win_end % RING_SIZE);
-        uint32_t first = RING_SIZE - at < k ? RING_SIZE - at : k;
+        uint32_t at = (uint32_t)(s->win_end % s->rsz);
+        uint32_t first = s->rsz - at < k ? s->rsz - at : k;
         memcpy(s->ring + at, data, first);
         if (k > first) memcpy(s->ring, data + first, k - first);
         s->win_end += k;
@@ -76,9 +80,9 @@ static void *fetch_thread(void *arg) {
             s->want = NO_WANT;
             backoff = 0;
         }
-        uint64_t keep_from = s->rd > KEEP_BEHIND ? s->rd - KEEP_BEHIND : 0;
+        uint64_t keep_from = s->rd > keep_behind(s) ? s->rd - keep_behind(s) : 0;
         if (keep_from > s->win_start) s->win_start = keep_from < s->win_end ? keep_from : s->win_end;
-        uint32_t space = RING_SIZE - (uint32_t)(s->win_end - s->win_start);
+        uint32_t space = s->rsz - (uint32_t)(s->win_end - s->win_start);
         int at_end = s->size && s->win_end >= s->size;
         if (at_end || space < 64 * 1024) {
             if (at_end && s->state != HSRC_FAILED) s->state = HSRC_OK;
@@ -132,8 +136,8 @@ static int src_read(void *ctx, uint64_t off, void *buf, uint32_t n) {
         if (off >= s->win_start && off < s->win_end) {
             uint32_t avail = (uint32_t)(s->win_end - off);
             if (n > avail) n = avail;
-            uint32_t at = (uint32_t)(off % RING_SIZE);
-            uint32_t first = RING_SIZE - at < n ? RING_SIZE - at : n;
+            uint32_t at = (uint32_t)(off % s->rsz);
+            uint32_t first = s->rsz - at < n ? s->rsz - at : n;
             memcpy(buf, s->ring + at, first);
             if (n > first) memcpy((uint8_t *)buf + first, s->ring, n - first);
             s->rd = off + n;
@@ -157,8 +161,11 @@ static int src_read(void *ctx, uint64_t off, void *buf, uint32_t n) {
 HttpSrc *httpsrc_open(const char *url, uint64_t size, const char *headers) {
     HttpSrc *s = calloc(1, sizeof *s);
     if (!s) return NULL;
-    s->ring = malloc(RING_SIZE);
-    if (!s->ring) { free(s); return NULL; }
+    for (uint32_t sz = RING_MAX; sz >= RING_MIN && !s->ring; sz /= 2) {
+        s->ring = malloc(sz);
+        if (s->ring) s->rsz = sz;
+    }
+    if (!s->ring) { dbg("stream: no memory for the ring buffer"); free(s); return NULL; }
     snprintf(s->url, sizeof s->url, "%s", url);
     snprintf(s->hbuf, sizeof s->hbuf, "%s", headers ? headers : "");
     http_headers_split(s->hbuf, s->hv, 10);
@@ -193,7 +200,7 @@ float httpsrc_fill(HttpSrc *s) {
     mutex_lock(&s->lock);
     uint64_t ahead = s->win_end > s->rd ? s->win_end - s->rd : 0;
     mutex_unlock(&s->lock);
-    return (float)ahead / (RING_SIZE - KEEP_BEHIND);
+    return (float)ahead / (s->rsz - keep_behind(s));
 }
 
 void httpsrc_close(HttpSrc *s) {
