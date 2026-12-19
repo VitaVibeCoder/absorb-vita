@@ -868,6 +868,14 @@ class _Streamer {
     return total;
   }
 
+  Future<void> _wlock = Future<void>.value();
+  Future<T> _locked<T>(Future<T> Function() f) {
+    final prev = _wlock;
+    final done = Completer<void>();
+    _wlock = done.future;
+    return prev.then((_) => f()).whenComplete(done.complete);
+  }
+
   void _headers(HttpClientRequest req) {
     headers?.forEach(req.headers.set);
   }
@@ -941,14 +949,23 @@ class _Streamer {
     try {
       await for (final chunk in resp) {
         if (run != _run || _closed) break;
-        final raf = _raf;
-        if (raf == null) break;
         var data = chunk;
         if (pos + data.length > total) data = data.sublist(0, total - pos);
-        await raf.setPosition(pos);
-        await raf.writeFrom(data);
-        if (run != _run || _closed) break;
-        _add(pos, pos + data.length);
+        final at = pos;
+        // One writer at a time, and only for the request that is still wanted:
+        // the file has a single position, so two requests writing at once (an
+        // old one finishing while a restarted one begins) would put bytes at
+        // the wrong offsets.
+        final wrote = await _locked(() async {
+          if (run != _run || _closed) return false;
+          final raf = _raf;
+          if (raf == null) return false;
+          await raf.setPosition(at);
+          await raf.writeFrom(data);
+          _add(at, at + data.length);
+          return true;
+        });
+        if (!wrote) break;
         pos += data.length;
         _runPos = pos;
         final now = DateTime.now();

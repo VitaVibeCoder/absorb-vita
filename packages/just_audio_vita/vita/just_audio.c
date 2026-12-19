@@ -63,6 +63,7 @@ typedef struct Player {
   int dec_frames, dec_pos, dec_ch, dec_rate;
   int16_t out[kOutFrames * 2];
   int end_of_media, flushed;
+  int bad_frames;
 
   volatile unsigned ev_prepared, ev_complete, ev_seek;
   volatile int err;
@@ -244,11 +245,31 @@ static void ensure_sonic(Player* p) {
   }
 }
 
+static int port_rate_ok(int rate) {
+  static const int ok[] = {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000};
+  for (unsigned i = 0; i < sizeof ok / sizeof ok[0]; i++) {
+    if (ok[i] == rate) return 1;
+  }
+  return 0;
+}
+
 // More decoded PCM into p->dec. 1 ok; 0 nothing now (retry) or the end; <0 error.
 static int pull_decoded(Player* p) {
   int ch = 0, rate = 0;
-  const int n = soft_read(p->soft, p->dec, SOFT_MAX_FRAMES, &ch, &rate);
+  int n = soft_read(p->soft, p->dec, SOFT_MAX_FRAMES, &ch, &rate);
+  // A frame in a format the speakers cannot take (an AAC decoder that guessed
+  // SBR from a bad frame reports twice the rate, say) is a glitch, not the end
+  // of the book: drop it and carry on, and give up only if it keeps happening.
+  int dropped = 0;
+  while (n > 0 && (!port_rate_ok(rate) || ch < 1 || ch > 2)) {
+    if (p->bad_frames++ % 100 == 0) {
+      fvita_log("just_audio_vita", "%s: dropped frame at %d Hz x%d (%d so far)", p->id, rate, ch, p->bad_frames);
+    }
+    if (p->bad_frames > 2000 || ++dropped > 64) return -1;
+    n = soft_read(p->soft, p->dec, SOFT_MAX_FRAMES, &ch, &rate);
+  }
   if (n > 0) {
+    p->bad_frames = 0;
     p->dec_frames = n;
     p->dec_pos = 0;
     p->dec_ch = ch;
