@@ -34,3 +34,9 @@ jobs:
         with:
           name: vita-vpk
           path: build/vita/*.vpk
+      - name: Keep the program with symbols
+        run: mkdir -p symbols && find build -name flutter_vita_app -type f -exec cp {} symbols/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vita-symbols
+          path: symbols/*
