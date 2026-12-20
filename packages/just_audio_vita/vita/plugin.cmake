@@ -29,4 +29,4 @@ list(APPEND PLUGIN_SOURCES ${JAV_OWN} ${JAV_HELIX} ${JAV_MBED})
 set_source_files_properties(${JAV_OWN} ${JAV_MBED} PROPERTIES
   INCLUDE_DIRECTORIES "${JAV};${JAV}/net;${JAV}/mbedtls/include"
   COMPILE_DEFINITIONS "MBEDTLS_USER_CONFIG_FILE=\"jav_mbedtls_user.h\"")
-list(APPEND PLUGIN_LIBS SceAudio_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceLibKernel_stub SceNet_stub SceNetCtl_stub m)
+list(APPEND PLUGIN_LIBS SceAudio_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceLibKernel_stub ScePower_stub SceNet_stub SceNetCtl_stub m)

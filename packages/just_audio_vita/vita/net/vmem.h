@@ -6,6 +6,8 @@
 #include <psp2/kernel/sysmem.h>
 #include <stddef.h>
 
+#include "trace.h"
+
 typedef struct {
   SceUID id;
   void* p;
@@ -24,11 +26,15 @@ static inline void* vmem_alloc(VMem* m, size_t size) {
   }
   m->id = id;
   m->p = base;
+  jav_trace(1, "memblock +%u KB uid=%x", (unsigned)(rounded >> 10), (unsigned)id);
   return base;
 }
 
 static inline void vmem_free(VMem* m) {
-  if (m->id >= 0) sceKernelFreeMemBlock(m->id);
+  if (m->id >= 0) {
+    jav_trace(1, "memblock free uid=%x", (unsigned)m->id);
+    sceKernelFreeMemBlock(m->id);
+  }
   m->id = -1;
   m->p = NULL;
 }

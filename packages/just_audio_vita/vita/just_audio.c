@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "net/blockcache.h"
+#include "net/trace.h"
 #include "net/http.h"
 #include "net/httpsrc.h"
 #include "soft.h"
@@ -327,6 +328,7 @@ static void reset_decode(Player* p, double t) {
 }
 
 static void release_source(Player* p) {
+  jav_trace(1, "%s release begin", p->id);
   close_port(p);
   if (p->son) {
     sonicDestroyStream(p->son);
@@ -348,6 +350,7 @@ static void release_source(Player* p) {
   p->pos_s = 0;
   p->dec_frames = p->dec_pos = 0;
   p->state = kIdle;
+  jav_trace(1, "%s release end", p->id);
 }
 
 static void do_open(Player* p);
@@ -441,6 +444,7 @@ static void open_failed(Player* p, int code, const char* why) {
 // or a URL, and leaves the player prepared. p->opening is 1 until it is done.
 static void do_open(Player* p) {
   const int gen = p->open_gen;
+  jav_trace(1, "%s open begin gen=%d %.60s", p->id, gen, p->open_path);
   release_source(p);
   p->err = 0;
   p->err_what[0] = 0;
@@ -520,6 +524,7 @@ static void do_open(Player* p) {
   p->gain_dirty = 1;
   ok = 1;
   fvita_log("just_audio_vita", "%s: opened %s%s, %.1f s", p->id, p->hs ? "stream " : "", p->open_path, p->dur);
+  jav_trace(1, "%s open done %.1f s", p->id, p->dur);
   if (ok) p->ev_prepared++;
   if (gen == p->open_gen) p->opening = 0;
 }
@@ -545,6 +550,12 @@ static int set_source(Player* p, const char* path, const char* hdrs, char* out, 
 }
 
 static int poll_reply(Player* p, char* out, size_t cap) {
+  static uint64_t last_beat;
+  const uint64_t now = sceKernelGetProcessTimeWide() / 1000ULL;
+  if (p->soft && now - last_beat > 5000) {
+    last_beat = now;
+    jav_trace(0, "%s beat state=%d pos=%.0f net=%d", p->id, p->state, p->pos_s, p->hs ? httpsrc_state(p->hs) : -1);
+  }
   char durs[24];
   if (p->soft == NULL || p->dur <= 0) snprintf(durs, sizeof durs, "null");
   else snprintf(durs, sizeof durs, "%llu", (unsigned long long)(p->dur * 1000.0));
@@ -605,18 +616,21 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
         return n;
       }
       sceKernelStartThread(p->thread, sizeof p, &p);
+      jav_trace(1, "%s created", p->id);
     }
     n = fvita_reply_ok(out, cap, "null");
   } else if (p == NULL) {
     n = strcmp(method, "dispose") == 0 ? fvita_reply_ok(out, cap, "null")
                                        : fvita_reply_err(out, cap, "state", "no such player; create first", 0);
   } else if (strcmp(method, "dispose") == 0) {
+    jav_trace(1, "%s dispose begin", p->id);
     command(p, kCmdQuit, 0);
     SceUInt timeout = 2000 * 1000;
     sceKernelWaitThreadEnd(p->thread, NULL, &timeout);
     fvita_thread_delete(p->thread);
     if (p->netlock >= 0) sceKernelDeleteMutex(p->netlock);
     p->netlock = -1;
+    jav_trace(1, "%s dispose end", p->id);
     p->id[0] = 0;
     n = fvita_reply_ok(out, cap, "null");
   } else if (strcmp(method, "setSource") == 0) {
