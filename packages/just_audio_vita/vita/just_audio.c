@@ -525,6 +525,15 @@ static void do_open(Player* p) {
 }
 
 static int set_source(Player* p, const char* path, const char* hdrs, char* out, size_t cap) {
+  // Memory is tight (the Dart runtime aborts when it cannot allocate), so a
+  // new stream may not start while an old player still holds one: the old
+  // player gives its source up. A later open on it starts from scratch anyway.
+  if (is_url(path)) {
+    for (int i = 0; i < kPlayers; i++) {
+      Player* q = &g_players[i];
+      if (q != p && q->id[0] && (q->hs || q->bc)) command(q, kCmdRelease, 0);
+    }
+  }
   p->open_gen++;
   p->opening = 1;
   snprintf(p->open_path, sizeof p->open_path, "%s", path);
@@ -587,8 +596,8 @@ static int handle(const char* method, const char* body, size_t len, char* out, s
       p->son_speed = 1;
       p->alive = 1;
       // A little above the UI threads (default 0xA0; lower runs first), and a
-      // stack big enough for the AAC decoder.
-      p->thread = sceKernelCreateThread("fvita-just-audio", player_thread, 0x60, 0x40000, 0, 0, NULL);
+      // stack big enough for the AAC and MP3 decoders.
+      p->thread = sceKernelCreateThread("fvita-just-audio", player_thread, 0x60, 0x20000, 0, 0, NULL);
       if (p->thread < 0) {
         n = fvita_reply_err(out, cap, "failed", "sceKernelCreateThread", p->thread);
         p->id[0] = 0;
