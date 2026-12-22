@@ -1379,10 +1379,14 @@ class SettingsScreenState extends State<SettingsScreen> {
       PlayerSettings.getThemeMode(),                          // 22
       PlayerSettings.getSnappyTransitions(),                  // 23
       DownloadService().downloadLocationLabel,                // 24
-      DownloadService().totalDownloadSize,                    // 25
+      DownloadService().totalDownloadSize
+          .then((v) => v, onError: (_) => 0),                   // 25
       DownloadService.getDeviceStorage(),                     // 26
       AutoSleepSettings.load(),                               // 27
-      UpdateCheckerService.currentInstalledVersion(),         // 29
+      // A platform without the version plugin must not stop the load: every
+      // control stays disabled until it finishes.
+      UpdateCheckerService.currentInstalledVersion()
+          .then((v) => v, onError: (_) => ''),                  // 29
       PlayerSettings.getStreamingCacheSizeMb(),               // 30
       PlayerSettings.getLocalServerEnabled(),                  // 31
       PlayerSettings.getLocalServerUrl(),                      // 32
