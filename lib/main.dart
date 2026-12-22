@@ -18,6 +18,7 @@ import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'l10n/app_localizations.dart';
 import 'package:flutter_vita/flutter_vita.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 
 import 'providers/auth_provider.dart';
@@ -304,6 +305,16 @@ void main(List<String> args) async {
       ? VitaBinding.ensureInitialized()
       : WidgetsFlutterBinding.ensureInitialized();
     if (FlutterVita.isPSVita) {
+    // package_info_plus has no Vita version: its Linux code reads
+    // /proc/self/exe, which the console lacks. Keep in step with pubspec.yaml.
+    // ignore: invalid_use_of_visible_for_testing_member
+    PackageInfo.setMockInitialValues(
+      appName: 'Absorb',
+      packageName: 'com.barnabas.absorb',
+      version: '1.15.1',
+      buildNumber: '316',
+      buildSignature: '',
+    );
     final cache = PaintingBinding.instance.imageCache;
     cache.maximumSizeBytes = 8 << 20; // 8 MB instead of 100 MB
     cache.maximumSize = 40;
