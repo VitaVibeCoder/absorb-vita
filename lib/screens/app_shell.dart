@@ -1851,7 +1851,12 @@ class _AppShellState extends State<AppShell>
             ),
             const SizedBox(height: 8),
             Expanded(
-              child: NavigationRail(
+              // A short screen (the Vita's is 544 px) cannot show every
+              // destination under the header and the footer: let them scroll
+              // instead of being clipped.
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final rail = NavigationRail(
                 extended: extended,
                 minWidth: 72,
                 minExtendedWidth: 248,
@@ -1876,6 +1881,13 @@ class _AppShellState extends State<AppShell>
                       ),
                     ),
                 ],
+              );
+                  final need = destinations.length * 72.0 + 16;
+                  if (box.maxHeight >= need) return rail;
+                  return SingleChildScrollView(
+                    child: SizedBox(height: need, child: rail),
+                  );
+                },
               ),
             ),
             if (showAdmin)
@@ -1919,7 +1931,10 @@ class _AppShellState extends State<AppShell>
                         ),
                       ),
               ),
-            if (serverVersion != null && serverVersion.isNotEmpty)
+            // The server version slot is 58 px tall; a short screen keeps the room.
+            if (serverVersion != null &&
+                serverVersion.isNotEmpty &&
+                MediaQuery.sizeOf(context).height >= 640)
               // One slot for both layouts (two-line collapsed, one-row
               // expanded) so the rows above stay put when the rail expands.
               SizedBox(

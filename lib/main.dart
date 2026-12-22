@@ -72,6 +72,7 @@ import 'widgets/beta_logging_notice.dart';
 import 'widgets/setup_link_login.dart';
 import 'widgets/bookorbit_password_session.dart';
 import 'services/app_icon_service.dart';
+import 'vita_binding.dart';
 
 /// Global notifier so any widget (e.g. settings) can change the theme instantly.
 final ValueNotifier<ThemeMode> themeNotifier = ValueNotifier(ThemeMode.dark);
@@ -299,7 +300,9 @@ void main(List<String> args) async {
   // all of Absorb inside the sign-in window and the sign-in never finished.
   if (runWebViewTitleBarWidget(args)) return;
   if (!AppPlatform.isWeb) HttpOverrides.global = _CertOverrides();
-  final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
+  final widgetsBinding = FlutterVita.isPSVita
+      ? VitaBinding.ensureInitialized()
+      : WidgetsFlutterBinding.ensureInitialized();
     if (FlutterVita.isPSVita) {
     final cache = PaintingBinding.instance.imageCache;
     cache.maximumSizeBytes = 8 << 20; // 8 MB instead of 100 MB
