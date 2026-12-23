@@ -95,6 +95,8 @@ import '../widgets/update_dialog.dart';
 import '../widgets/overlay_toast.dart';
 import '../widgets/tints.dart';
 import '../utils/app_platform.dart';
+import 'package:flutter_vita/flutter_vita.dart'
+    show VitaButtons, VitaNavEvent, VitaPad;
 import '../utils/desktop_right_click.dart';
 import '../utils/desktop_workspace.dart';
 import '../utils/local_path.dart';
@@ -692,6 +694,7 @@ class _AppShellState extends State<AppShell>
       FocusManager.instance.addEarlyKeyEventHandler(_onDesktopKey);
       GestureBinding.instance.pointerRouter.addGlobalRoute(_onDesktopPointer);
     }
+    if (AppPlatform.isVita) _vitaPad = VitaPad.nav().listen(_onVitaButtons);
     DesktopWorkspaceNavigator.exitGuardChanges.addListener(
       _onDesktopExitGuardChanged,
     );
@@ -998,6 +1001,7 @@ class _AppShellState extends State<AppShell>
       FocusManager.instance.removeEarlyKeyEventHandler(_onDesktopKey);
       GestureBinding.instance.pointerRouter.removeGlobalRoute(_onDesktopPointer);
     }
+    _vitaPad?.cancel();
     _incomingNotifications?.cancel();
     _fadeController.dispose();
     _detachNavBarListener();
@@ -1436,6 +1440,37 @@ class _AppShellState extends State<AppShell>
   void _desktopBack() {
     if (!mounted) return;
     unawaited(Navigator.of(context, rootNavigator: true).maybePop());
+  }
+
+  StreamSubscription<VitaNavEvent>? _vitaPad;
+
+  /// The PS Vita buttons that moving the focus leaves free. L and R change
+  /// tabs, Start plays or pauses, Square and Triangle skip back and forward,
+  /// Select searches.
+  void _onVitaButtons(VitaNavEvent event) {
+    if (!mounted) return;
+    bool down(int button) => event.pressed & button != 0;
+
+    // Playback works everywhere, over sheets and pushed pages too.
+    if (_player.hasBook) {
+      if (down(VitaButtons.start)) {
+        unawaited(_player.togglePlayPause(fromUi: true));
+      }
+      if (down(VitaButtons.square)) unawaited(_desktopSkip(false));
+      if (down(VitaButtons.triangle)) unawaited(_desktopSkip(true));
+    }
+
+    // Moving around waits until nothing covers the tabs.
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    if (down(VitaButtons.select)) {
+      _openSearch();
+      return;
+    }
+    final step = down(VitaButtons.r) ? 1 : (down(VitaButtons.l) ? -1 : 0);
+    if (step == 0) return;
+    final tabs = [0, 1, 2, if (_statsTabShown) 3, 4];
+    final at = tabs.indexOf(_currentIndex);
+    _navigateTo(tabs[(at + step) % tabs.length]);
   }
 
   /// Desktop keyboard shortcuts. Seen before the focused widget, so Space

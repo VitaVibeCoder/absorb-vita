@@ -642,7 +642,12 @@ class AbsorbApp extends StatelessWidget {
               // them after OK, instead of keeping every arrow once reached.
               // Material's focus highlight is a faint wash, invisible from
               // the couch; a TV gets a strong one.
-              builder: AppPlatform.isTv
+              // The Vita's focus highlight is as faint as a TV's, so it
+              // gets the same ring.
+              builder: AppPlatform.isVita
+                  ? (context, child) =>
+                      Stack(children: [child!, const TvFocusRing()])
+                  : AppPlatform.isTv
                   ? (context, child) {
                       final theme = Theme.of(context);
                       return MediaQuery(
