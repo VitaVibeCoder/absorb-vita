@@ -305,6 +305,7 @@ void main(List<String> args) async {
       ? VitaBinding.ensureInitialized()
       : WidgetsFlutterBinding.ensureInitialized();
     if (FlutterVita.isPSVita) {
+    AppPlatform.isVita = true;
     // package_info_plus has no Vita version: its Linux code reads
     // /proc/self/exe, which the console lacks. Keep in step with pubspec.yaml.
     // ignore: invalid_use_of_visible_for_testing_member
@@ -316,12 +317,13 @@ void main(List<String> args) async {
       buildSignature: '',
     );
     final cache = PaintingBinding.instance.imageCache;
-    cache.maximumSizeBytes = 8 << 20; // 8 MB instead of 100 MB
-    cache.maximumSize = 40;
+    cache.maximumSizeBytes = 12 << 20; // 12 MB instead of 100 MB
+    cache.maximumSize = 60;
     await FlutterVita.configure(
       pad: PadMode.focus,          // D-pad moves focus, X presses
       rearTouch: RearTouch.scroll, // rear panel scrolls
       keepAwake: true,
+      cpuClock: CpuClock.high,     // 444 MHz
       fallbacks: {Fallback.share, Fallback.urlLauncher},
     );
   }
@@ -608,7 +610,14 @@ class AbsorbApp extends StatelessWidget {
           );
         }
 
-            final pageTransition = isEink
+            // The Vita has no frames to spare for animated page changes.
+            final pageTransition = AppPlatform.isVita
+                ? const PageTransitionsTheme(
+                    builders: {
+                      TargetPlatform.linux: _InstantPageTransitionsBuilder(),
+                    },
+                  )
+                : isEink
                 ? const PageTransitionsTheme(
                     builders: {
                       TargetPlatform.android: _InstantPageTransitionsBuilder(),

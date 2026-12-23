@@ -21,6 +21,9 @@ abstract final class AppPlatform {
   /// device's features, before the first screen is chosen.
   static bool isTv = false;
 
+  /// A PS Vita. Set first thing in main; effects too costly for it check this.
+  static bool isVita = false;
+
   /// The phone's plugins - audio engine, downloads, widgets, car, cast,
   /// notifications - exist on Android and iOS only. The browser and, for now,
   /// the desktop OSes run without them and take the web code paths.

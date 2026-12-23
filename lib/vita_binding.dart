@@ -1,5 +1,5 @@
 // The PS Vita build's binding: Flutter's own, plus one change. Every image the
-// app decodes is capped at 512 px on its longer side. A server's cover is often
+// app decodes is capped at 384 px on its longer side. A server's cover is often
 // 1000 x 1500 or more, which decodes to megabytes of pixels on a console with
 // 256 MB, overflows the small image cache, and is evicted and decoded again;
 // that is why covers came and went. Skia decodes JPEGs at a reduced scale when
@@ -35,7 +35,7 @@ class VitaBinding extends BindingBase
     return WidgetsBinding.instance;
   }
 
-  static const int _maxSide = 512;
+  static const int _maxSide = 384;
 
   @override
   Future<ui.Codec> instantiateImageCodecWithSize(

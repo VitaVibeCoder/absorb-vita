@@ -191,7 +191,8 @@ class BlurPaddedCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) return child;
+    // A live blur behind every cover is too slow on the Vita.
+    if (!enabled || AppPlatform.isVita) return child;
     return Stack(
       fit: StackFit.expand,
       children: [

@@ -448,7 +448,9 @@ class _AppShellState extends State<AppShell>
     }
     _ensurePageBuilt(index);
     _syncNavBarListener(index);
-    if (snappyTransitionsNotifier.value || einkModeNotifier.value) {
+    if (snappyTransitionsNotifier.value ||
+        einkModeNotifier.value ||
+        AppPlatform.isVita) {
       setState(() => _currentIndex = index);
       _syncPlayerOnScreen();
     } else {
