@@ -222,7 +222,8 @@ class AbsorbingCardState extends State<AbsorbingCard>
   bool _coverPlayButton = false;
   // TVs get the plain cover color: the blurred cover is too much for their
   // graphics to move smoothly.
-  String _cardBackground = AppPlatform.isTv ? 'solid' : 'blurred';
+  String _cardBackground =
+      AppPlatform.isTv || AppPlatform.isVita ? 'solid' : 'blurred';
   bool _speedAdjustedTime = true;
   double _progressTextScale = 1.0; // elapsed/remaining/percent text size (GH #230)
   double _savedSpeed = 1.0; // per-book or default speed for inactive display

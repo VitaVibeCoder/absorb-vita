@@ -6,6 +6,7 @@ import '../l10n/app_localizations.dart';
 import '../services/audio_player_service.dart';
 import '../services/chapter_lookup.dart';
 import '../services/chromecast_service.dart';
+import '../utils/app_platform.dart';
 import 'absorb_slider.dart';
 
 // ─── DUAL PROGRESS BAR (card version) ───────────────────────
@@ -133,7 +134,7 @@ class _CardDualProgressBarState extends State<CardDualProgressBar> with WidgetsB
   void _syncTicker() {
     final shouldRun = _isPlaying && (widget.isActive || _isCastMode) && !_backgrounded;
     if (shouldRun && _smoothTicker == null) {
-      _smoothTicker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      _smoothTicker = Timer.periodic(Duration(milliseconds: AppPlatform.isVita ? 500 : 100), (_) {
         // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
         _tickNotifier.notifyListeners();
       });
@@ -842,6 +843,13 @@ class _MarqueeTextState extends State<MarqueeText> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
+    // No scrolling titles on the Vita: they redraw every frame.
+    if (AppPlatform.isVita) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Text(widget.text, style: widget.style, maxLines: 1, overflow: TextOverflow.ellipsis),
+      );
+    }
     return SingleChildScrollView(
       controller: _scrollController,
       scrollDirection: Axis.horizontal,

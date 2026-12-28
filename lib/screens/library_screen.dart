@@ -3574,11 +3574,12 @@ class LibraryScreenState extends State<LibraryScreen>
     return ClipRRect(
       borderRadius: BorderRadius.circular(24),
       child: BackdropFilter(
+        enabled: !AppPlatform.isVita,
         filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
         child: Container(
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
-            color: cs.surface.withValues(alpha: 0.6),
+            color: cs.surface.withValues(alpha: AppPlatform.isVita ? 0.96 : 0.6),
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.25)),
           ),
@@ -3689,11 +3690,12 @@ class LibraryScreenState extends State<LibraryScreen>
             : ClipRRect(
           borderRadius: BorderRadius.circular(24),
           child: BackdropFilter(
+            enabled: !AppPlatform.isVita,
             filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
             child: Container(
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
-                color: cs.surface.withValues(alpha: 0.6),
+                color: cs.surface.withValues(alpha: AppPlatform.isVita ? 0.96 : 0.6),
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.25)),
               ),
@@ -3808,11 +3810,12 @@ class LibraryScreenState extends State<LibraryScreen>
       child: ClipRRect(
         borderRadius: BorderRadius.circular(24),
         child: BackdropFilter(
+          enabled: !AppPlatform.isVita,
           filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: cs.surface.withValues(alpha: 0.6),
+              color: cs.surface.withValues(alpha: AppPlatform.isVita ? 0.96 : 0.6),
               shape: BoxShape.circle,
               border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.25)),
             ),

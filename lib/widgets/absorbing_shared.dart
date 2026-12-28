@@ -415,7 +415,8 @@ class _AbsorbingWaveState extends State<AbsorbingWave> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
+    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+    if (!AppPlatform.isVita) _ctrl.repeat();
   }
 
   @override

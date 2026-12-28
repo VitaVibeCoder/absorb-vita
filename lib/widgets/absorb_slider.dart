@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../utils/app_platform.dart';
 
 /// Absorb-style slider matching design style 4:
 /// - Rounded track with subtle background
@@ -510,7 +511,9 @@ class _PlayingWaveState extends State<PlayingWave> with TickerProviderStateMixin
   late final AnimationController _rise =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
 
-  bool get _on => widget.enabled && widget.playing;
+  // The ripple is off on the Vita.
+  bool get _enabled => widget.enabled && !AppPlatform.isVita;
+  bool get _on => _enabled && widget.playing;
 
   void _sync() {
     if (_on) {
@@ -549,7 +552,7 @@ class _PlayingWaveState extends State<PlayingWave> with TickerProviderStateMixin
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.builder(context, 0, 0);
+    if (!_enabled) return widget.builder(context, 0, 0);
     return AnimatedBuilder(
       animation: Listenable.merge([_travel, _rise]),
       builder: (context, _) => widget.builder(

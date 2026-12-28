@@ -3093,7 +3093,8 @@ class _AnimatedWaveIconState extends State<_AnimatedWaveIcon>
   }
 
   void _syncAnimation() {
-    if (_player.isPlaying) {
+    // A still icon on the Vita.
+    if (_player.isPlaying && !AppPlatform.isVita) {
       if (!_ctrl.isAnimating) _ctrl.repeat();
     } else {
       if (_ctrl.isAnimating) _ctrl.stop();

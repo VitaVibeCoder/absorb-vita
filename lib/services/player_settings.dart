@@ -1631,13 +1631,14 @@ class PlayerSettings {
   static Future<String> getCardBackground() async {
     if (einkMode) return 'off';
     final stored = await getCardBackgroundRaw();
-    return cardBackgrounds.contains(stored) ? stored : 'blurred';
+    if (cardBackgrounds.contains(stored)) return stored;
+    return AppPlatform.isVita ? 'solid' : 'blurred';
   }
 
   /// The stored value, for backup/sync export - the plain getter reports
   /// 'off' while e-ink mode is on, which must not leak into synced settings.
   static Future<String> getCardBackgroundRaw() =>
-      _get('cardBackground', 'blurred');
+      _get('cardBackground', AppPlatform.isVita ? 'solid' : 'blurred');
   static Future<void> setCardBackground(String value) => _set('cardBackground', value, notify: true);
 
   /// How the Absorbing cards move when swiped: 'classic' (side cards squeeze),
