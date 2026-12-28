@@ -95,6 +95,7 @@ import '../widgets/update_dialog.dart';
 import '../widgets/overlay_toast.dart';
 import '../widgets/tints.dart';
 import '../utils/app_platform.dart';
+import '../vita/screen_dim.dart';
 import 'package:flutter_vita/flutter_vita.dart'
     show VitaButtons, VitaNavEvent, VitaPad;
 import '../utils/desktop_right_click.dart';
@@ -1448,7 +1449,7 @@ class _AppShellState extends State<AppShell>
   /// tabs, Start plays or pauses, Square and Triangle skip back and forward,
   /// Select searches.
   void _onVitaButtons(VitaNavEvent event) {
-    if (!mounted) return;
+    if (!mounted || VitaScreenDim.dimmed) return;
     bool down(int button) => event.pressed & button != 0;
 
     // Playback works everywhere, over sheets and pushed pages too.

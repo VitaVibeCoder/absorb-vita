@@ -16,6 +16,8 @@ import 'ebook_reader_view.dart';
 import 'pdf_reader_view.dart';
 import 'foliate_reader_view.dart';
 import 'overlay_toast.dart';
+import '../utils/app_platform.dart';
+import '../vita/vita_reader_view.dart';
 
 /// Lower-cased ebook format (no dot) for an ABS ebookFile. Shares the cache's
 /// format-first derivation so the router, cache and readers can never disagree
@@ -107,7 +109,18 @@ Future<void> openEbookReader(
 }) async {
   final ext = ebookExt(ebookFile);
   final Widget viewer;
-  if (ext == 'epub') {
+  if (AppPlatform.isVita &&
+      (ext == 'epub' ||
+          ext == 'cbz' ||
+          (ext == 'zip' && comicEbookFormats.contains(ext)))) {
+    viewer = VitaReaderView(
+        itemId: itemId, title: title, ebookFile: ebookFile, comic: ext != 'epub');
+  } else if (AppPlatform.isVita) {
+    // PDF, MOBI and the like need parts the Vita does not have.
+    showOverlayToast(context, AppLocalizations.of(context)!.readerFormatUnsupported,
+        icon: Icons.menu_book_outlined);
+    return;
+  } else if (ext == 'epub') {
     viewer = _EpubGate(
       itemId: itemId,
       title: title,

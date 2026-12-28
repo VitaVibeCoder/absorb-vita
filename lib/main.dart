@@ -64,6 +64,7 @@ import 'tv/tv_pair_screen.dart';
 import 'widgets/overlay_toast.dart';
 import 'services/wording.dart';
 import 'utils/app_platform.dart';
+import 'vita/screen_dim.dart';
 import 'screens/login_screen.dart';
 import 'screens/app_shell.dart';
 import 'widgets/auth_loading_screen.dart';
@@ -645,8 +646,9 @@ class AbsorbApp extends StatelessWidget {
               // The Vita's focus highlight is as faint as a TV's, so it
               // gets the same ring.
               builder: AppPlatform.isVita
-                  ? (context, child) =>
-                      Stack(children: [child!, const TvFocusRing()])
+                  ? (context, child) => VitaScreenDim(
+                      child:
+                          Stack(children: [child!, const TvFocusRing()]))
                   : AppPlatform.isTv
                   ? (context, child) {
                       final theme = Theme.of(context);

@@ -190,6 +190,20 @@ Absorb is translated by the community on [Crowdin](https://crowdin.com/project/a
 
 Questions, bugs and ideas are welcome on [Discord](https://discord.gg/vkEg8w7RUd) or in [issues](../../issues).
 
+## PS Vita fork
+
+This is a modified version of [Absorb](https://github.com/pounat/absorb),
+based on the PS Vita port at
+[VitaVibeCoder/absorb-vita](https://github.com/VitaVibeCoder/absorb-vita).
+
+Changes made in December 2026: fixes for Vita settings, performance and
+controller support, an EPUB and CBZ reader, and automatic screen dimming.
+
+The reader and dimming use code from
+[Absorb Vita](https://github.com/psychomantium/absorb-vita) by psychomantium,
+under the MIT License. See [NOTICE.md](NOTICE.md) for the files and the full
+license text. The app as a whole remains under GPL-3.0.
+
 ## License
 
 Copyright (C) 2026 Nathan Poulson
