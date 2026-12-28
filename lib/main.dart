@@ -1,3 +1,4 @@
+import 'utils/vita_folders.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
@@ -307,6 +308,7 @@ void main(List<String> args) async {
       : WidgetsFlutterBinding.ensureInitialized();
     if (FlutterVita.isPSVita) {
     AppPlatform.isVita = true;
+      await useAbsorbFolder();
     // package_info_plus has no Vita version: its Linux code reads
     // /proc/self/exe, which the console lacks. Keep in step with pubspec.yaml.
     // ignore: invalid_use_of_visible_for_testing_member
