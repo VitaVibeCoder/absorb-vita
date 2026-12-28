@@ -28,6 +28,10 @@ jobs:
           sed -i '' 's/160 \* 1024 \* 1024/96 * 1024 * 1024/' "$RUNNER_TEMP/fv/templates/vita-app/heap.c"
           grep -n "_newlib_heap_size_user" "$RUNNER_TEMP/fv/templates/vita-app/heap.c"
           echo "FLUTTER_VITA_TEMPLATE=$RUNNER_TEMP/fv/templates/vita-app" >> "$GITHUB_ENV"
+      - name: Put logs and caches in ux0:data/Absorb
+        run: |
+          flutter-vita precache
+          python3 tool/vita_folders.py "$RUNNER_TEMP/fv" "$HOME/.flutter-vita"
       - name: Build release VPK
         run: flutter-vita build . --release
       - uses: actions/upload-artifact@v4
