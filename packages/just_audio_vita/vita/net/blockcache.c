@@ -1,4 +1,5 @@
 #include "blockcache.h"
+#include "vmem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@ struct BlockCache {
     const char *hv[10];
     HttpConn *conn;
     Block *blocks;
+    VMem mem;                    /* every block's bytes, in one kernel block */
     int n;
     uint32_t clock;
     volatile int interrupted;
@@ -107,10 +109,15 @@ BlockCache *bc_open(const char *url, uint64_t size, const char *headers, int nbl
     c->n = nblocks > 0 ? nblocks : 16;
     c->conn = http_conn_new();
     c->blocks = calloc(c->n, sizeof(Block));
-    if (!c->conn || !c->blocks) { bc_close(c); return NULL; }
+    c->mem.id = -1;
+    if (!c->conn || !c->blocks || !vmem_alloc(&c->mem, (size_t)c->n * BC_BLOCK)) {
+        dbg("tables: no memory for the index cache");
+        bc_close(c);
+        return NULL;
+    }
     for (int i = 0; i < c->n; i++) {
         c->blocks[i].index = UINT64_MAX;
-        if (!(c->blocks[i].data = malloc(BC_BLOCK))) { bc_close(c); return NULL; }
+        c->blocks[i].data = (uint8_t *)c->mem.p + (size_t)i * BC_BLOCK;
     }
     return c;
 }
@@ -130,7 +137,7 @@ void bc_stats(const BlockCache *c, int *requests, uint64_t *bytes) {
 void bc_close(BlockCache *c) {
     if (!c) return;
     if (c->blocks)
-        for (int i = 0; i < c->n; i++) free(c->blocks[i].data);
+    vmem_free(&c->mem);
     free(c->blocks);
     http_conn_free(c->conn);
     free(c);

@@ -6,6 +6,7 @@
 
 #include "dbg.h"
 #include "osal.h"
+#include "vmem.h"
 
 #define RING_MAX (2u << 20)  /* ring size tried first; halves down to RING_MIN if memory is tight */
 #define RING_MIN (512u * 1024)
@@ -19,6 +20,7 @@ struct HttpSrc {
     const char *hv[10];
     volatile uint64_t size;
     uint8_t *ring;
+    VMem ringmem;
     uint32_t rsz;                /* ring size */
     uint64_t win_start, win_end; /* valid file range held in the ring */
     uint64_t rd;                 /* end of the last read */
@@ -162,7 +164,7 @@ HttpSrc *httpsrc_open(const char *url, uint64_t size, const char *headers) {
     HttpSrc *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     for (uint32_t sz = RING_MAX; sz >= RING_MIN && !s->ring; sz /= 2) {
-        s->ring = malloc(sz);
+        s->ring = vmem_alloc(&s->ringmem, sz);
         if (s->ring) s->rsz = sz;
     }
     if (!s->ring) { dbg("stream: no memory for the ring buffer"); free(s); return NULL; }
@@ -175,7 +177,7 @@ HttpSrc *httpsrc_open(const char *url, uint64_t size, const char *headers) {
     mutex_init(&s->lock);
     cond_init(&s->cv);
     if (!thread_start(&s->th, fetch_thread, s, 128, -1)) {
-        free(s->ring);
+        vmem_free(&s->ringmem);
         free(s);
         return NULL;
     }
@@ -212,6 +214,6 @@ void httpsrc_close(HttpSrc *s) {
     thread_join(&s->th);
     mutex_destroy(&s->lock);
     cond_destroy(&s->cv);
-    free(s->ring);
+    vmem_free(&s->ringmem);
     free(s);
 }
